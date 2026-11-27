@@ -470,6 +470,7 @@ export default function App() {
       lang={lang}
       onToggleLang={handleToggleLang}
       onOpenPhonePairing={() => setActiveModal('phone-pairing')}
+      onOpenKeyGenerator={() => setActiveModal('admin-keygen')}
       bottomBar={
         !licenseStatus.isActive ? undefined : (
           <BottomNavigation
@@ -561,6 +562,7 @@ export default function App() {
             setSelectedRegionFilter(cleanRegion);
             setActiveTab('parties');
           }}
+          onOpenKeyGenerator={() => setActiveModal('admin-keygen')}
         />
       ) : activeTab === 'parties' ? (
         <PartyDirectoryView
@@ -757,6 +759,7 @@ export default function App() {
                 setLicenseStatus(status);
                 refreshStoreData();
               }}
+              onOpenKeyGenerator={() => setActiveModal('admin-keygen')}
             />
           </Suspense>
         )}

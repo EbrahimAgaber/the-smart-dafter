@@ -20,12 +20,14 @@ import {
 } from '../utils/licenseManager';
 import { playSuccessChime } from '../utils/speechFeedback';
 import { openExternalUrl } from '../utils/formatters';
+import { useSecretMultiTap } from '../hooks/useSecretMultiTap';
 
 interface SecurityGuardModalProps {
   profile: BusinessProfile;
   lang: Language;
   onClose: () => void;
   onLicenseUpdated?: (status: LicenseStatus) => void;
+  onOpenKeyGenerator?: () => void;
 }
 
 export const SecurityGuardModal: React.FC<SecurityGuardModalProps> = ({
@@ -33,12 +35,16 @@ export const SecurityGuardModal: React.FC<SecurityGuardModalProps> = ({
   lang,
   onClose,
   onLicenseUpdated,
+  onOpenKeyGenerator,
 }) => {
   const isRtl = lang === 'ar';
   const [status, setStatus] = useState<LicenseStatus>(() => getLicenseStatus());
   const [inputKey, setInputKey] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
+  const handleSecretOwnerTap = useSecretMultiTap(() => {
+    onOpenKeyGenerator?.();
+  }, 5);
 
   const handleActivate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,8 +102,11 @@ export const SecurityGuardModal: React.FC<SecurityGuardModalProps> = ({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
           <div className="flex items-center gap-2.5">
-            <div
-              className={`p-2 rounded-xl border ${
+            <button
+              id="secret-owner-security-shield"
+              type="button"
+              onClick={handleSecretOwnerTap}
+              className={`p-2 rounded-xl border active:scale-95 transition-transform select-none ${
                 status.isActive
                   ? 'bg-emerald-50 text-emerald-600 border-emerald-200'
                   : 'bg-rose-50 text-rose-600 border-rose-200'
@@ -108,7 +117,7 @@ export const SecurityGuardModal: React.FC<SecurityGuardModalProps> = ({
               ) : (
                 <ShieldAlert className="w-5 h-5" />
               )}
-            </div>
+            </button>
             <div>
               <h2 className="text-sm font-bold text-slate-900">
                 {isRtl ? 'حماية وترخيص البرنامج' : 'License & Security Guard'}

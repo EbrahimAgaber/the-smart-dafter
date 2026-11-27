@@ -8,12 +8,13 @@ import {
   Check,
   MessageSquare,
   Sparkles,
-  Calendar,
   X,
   Store,
   Eye,
   EyeOff,
   Zap,
+  Phone,
+  Globe,
 } from 'lucide-react';
 import { Language } from '../types';
 import {
@@ -23,7 +24,7 @@ import {
   activateLicenseKey,
   LicenseStatus,
 } from '../utils/licenseManager';
-import { openExternalUrl } from '../utils/formatters';
+import { openExternalUrl, sanitizePhoneNumber } from '../utils/formatters';
 import { playSuccessChime } from '../utils/speechFeedback';
 
 interface AdminKeyGeneratorModalProps {
@@ -49,6 +50,7 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
   const [durationValue, setDurationValue] = useState<number>(30);
   const [durationUnit, setDurationUnit] = useState<PlanDurationUnit>('DAYS');
   const [clientTag, setClientTag] = useState<string>('');
+  const [clientPhone, setClientPhone] = useState<string>('');
 
   // Generated output
   const [generatedKey, setGeneratedKey] = useState<string>('');
@@ -65,7 +67,7 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
       setIsUnlocked(true);
       setPinError('');
     } else {
-      setPinError(isRtl ? 'الرمز السري غير صحيح' : 'Incorrect master PIN');
+      setPinError(isRtl ? 'كلمة مرور المالك غير صحيحة' : 'Incorrect owner password');
     }
   };
 
@@ -74,6 +76,7 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
     setGeneratedKey(result.key);
     setGeneratedExpiry(result.expiryDate);
     setGeneratedPlanName(result.planName);
+    setCopied(false);
     playSuccessChime();
   };
 
@@ -86,12 +89,21 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
 
   const handleSendWhatsApp = () => {
     if (!generatedKey) return;
+    const greetingAr = clientTag.trim()
+      ? `مرحبًا ${clientTag.trim()}! إليك مفتاح تفعيل برنامج "الدفتر الذكي" الخاص بك:`
+      : `مرحبًا بك! إليك مفتاح تفعيل برنامج "الدفتر الذكي" الخاص بك:`;
+    const greetingEn = clientTag.trim()
+      ? `Hello ${clientTag.trim()}! Here is your Daftar Smart activation passkey:`
+      : `Welcome! Here is your Daftar Smart activation passkey:`;
+
     const msg = encodeURIComponent(
       isRtl
-        ? `مرحبًا بك! مفتاح تفعيل برنامج "الدفتر الذكي" الخاص بك:\n\n🔐 المفتاح: ${generatedKey}\n⏱️ مدة الترخيص: ${generatedPlanName}\n📅 صالح حتى: ${generatedExpiry}\n\nطريقة التفعيل: افتح التطبيق -> أدخل المفتاح في شاشة التفعيل واضغط "تفعيل الآن".`
-        : `Welcome! Here is your Daftar Smart activation key:\n\nKey: ${generatedKey}\nPlan: ${generatedPlanName}\nValid until: ${generatedExpiry}\n\nActivation: Open app -> Enter key and tap Activate Now.`
+        ? `${greetingAr}\n\n🔐 المفتاح: ${generatedKey}\n⏱️ مدة الترخيص: ${generatedPlanName}\n📅 صالح حتى: ${generatedExpiry}\n\nطريقة التفعيل: افتح التطبيق -> أدخل المفتاح في شاشة التفعيل واضغط "تفعيل النظام الآن".`
+        : `${greetingEn}\n\nKey: ${generatedKey}\nPlan: ${generatedPlanName}\nValid until: ${generatedExpiry}\n\nActivation: Open app -> Enter key and tap Activate System Now.`
     );
-    openExternalUrl(`https://wa.me/?text=${msg}`);
+    const cleanPhone = clientPhone.trim() ? sanitizePhoneNumber(clientPhone.trim()) : '';
+    const waUrl = cleanPhone ? `https://wa.me/${cleanPhone}?text=${msg}` : `https://wa.me/?text=${msg}`;
+    openExternalUrl(waUrl);
   };
 
   const handleDirectActivate = () => {
@@ -127,7 +139,7 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 32, scale: 0.98 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.8 }}
-        className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-5 md:p-6 space-y-4 shadow-2xl overflow-hidden"
+        className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-5 md:p-6 space-y-4 shadow-2xl overflow-hidden my-auto"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -137,10 +149,12 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
             </div>
             <div>
               <h2 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
-                <span>{isRtl ? 'لوحة المالك: توليد التراخيص' : 'Master Key Generator (Owner)'}</span>
+                <span>{isRtl ? 'لوحة المالك: توليد مفاتيح التفعيل' : 'Owner Passkey Generator'}</span>
               </h2>
               <p className="text-xs text-slate-400">
-                {isRtl ? 'توليد وتفعيل رخص مشفرة أوفلاين' : 'Generate & activate offline cryptographically signed keys'}
+                {isRtl
+                  ? 'توليد مفاتيح تفعيل عن بُعد لأي عميل بدون الحاجة لجهازه'
+                  : 'Generate remote activation passkeys for any client device'}
               </p>
             </div>
           </div>
@@ -154,28 +168,35 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
         </div>
 
         {!isUnlocked ? (
-          /* Step 1: PIN Gate */
+          /* Step 1: Owner Password Gate */
           <form onSubmit={handleUnlock} className="space-y-4 py-3">
             <div className="text-center space-y-2">
               <div className="w-12 h-12 rounded-2xl bg-purple-50 text-purple-700 mx-auto flex items-center justify-center border border-purple-200">
                 <Lock className="w-6 h-6" />
               </div>
               <p className="text-xs font-bold text-slate-800">
-                {isRtl ? 'التحقق من هوية المالك' : 'Owner Identity Verification'}
+                {isRtl ? 'التحقق من هوية المالك' : 'Owner Password Verification'}
               </p>
               <p className="text-xs text-slate-500">
-                {isRtl ? 'أدخل الرمز السري للمالك لتأكيد الهوية والوصول لمولد المفاتيح' : 'Enter owner passkey to verify identity and unlock generator'}
+                {isRtl
+                  ? 'أدخل كلمة مرور المالك للوصول لمولد مفاتيح التفعيل عن بُعد'
+                  : 'Enter the owner password to verify identity and unlock passkey generator'}
               </p>
             </div>
 
             <div>
               <div className="relative">
                 <input
+                  id="input-owner-password"
                   type={showPin ? 'text' : 'password'}
                   value={pinInput}
-                  onChange={(e) => setPinInput(e.target.value)}
-                  placeholder={isRtl ? 'رمز المالك السري' : 'Owner Passkey'}
+                  onChange={(e) => {
+                    setPinInput(e.target.value);
+                    if (pinError) setPinError('');
+                  }}
+                  placeholder={isRtl ? 'كلمة مرور المالك' : 'Owner Password'}
                   autoFocus
+                  autoComplete="off"
                   className="w-full bg-slate-50 text-slate-900 font-mono text-center text-sm font-bold rounded-xl px-10 py-3 border border-slate-200 focus:outline-none focus:border-purple-500 shadow-2xs"
                 />
                 <button
@@ -195,17 +216,18 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
             </div>
 
             <button
+              id="btn-verify-owner-password"
               type="submit"
               disabled={isVerifying || !pinInput.trim()}
               className="w-full py-3 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition-all shadow-md shadow-purple-950/20 active:scale-98 disabled:opacity-60"
             >
               {isVerifying
                 ? (isRtl ? 'جار التحقق...' : 'Verifying...')
-                : (isRtl ? 'تأكيد الهوية ودخول اللوحة' : 'Verify Identity & Unlock')}
+                : (isRtl ? 'تأكيد الهوية ودخول المولد' : 'Verify & Unlock Generator')}
             </button>
           </form>
         ) : (
-          /* Step 2: Key Generator Console */
+          /* Step 2: Remote Passkey Generator Console */
           <div className="space-y-4">
             {/* Quick Duration Presets */}
             <div>
@@ -245,42 +267,61 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
               </div>
             </div>
 
-            {/* Optional Client Store Tag */}
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                {isRtl ? 'اسم متجر العميل (اختياري للتوثيق):' : 'Client Store Tag (Optional):'}
-              </label>
-              <div className="relative">
-                <Store className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={clientTag}
-                  onChange={(e) => setClientTag(e.target.value)}
-                  placeholder={isRtl ? 'مثال: تموينات النور' : 'e.g. Al-Noor Mart'}
-                  className="w-full bg-slate-50 text-slate-900 text-xs rounded-xl ps-9 pe-3 py-2 border border-slate-200 focus:outline-none focus:border-purple-500 shadow-2xs"
-                />
+            {/* Optional Client Name & WhatsApp Phone for Remote Dispatch */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {isRtl ? 'اسم العميل / المتجر (اختياري):' : 'Client / Store Name (Optional):'}
+                </label>
+                <div className="relative">
+                  <Store className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={clientTag}
+                    onChange={(e) => setClientTag(e.target.value)}
+                    placeholder={isRtl ? 'مثال: تموينات النور' : 'e.g. Al-Noor Mart'}
+                    className="w-full bg-slate-50 text-slate-900 text-xs rounded-xl ps-9 pe-3 py-2 border border-slate-200 focus:outline-none focus:border-purple-500 shadow-2xs"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  {isRtl ? 'واتساب العميل (اختياري):' : 'Client WhatsApp (Optional):'}
+                </label>
+                <div className="relative">
+                  <Phone className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="tel"
+                    value={clientPhone}
+                    onChange={(e) => setClientPhone(e.target.value)}
+                    placeholder="05XXXXXXXX"
+                    className="w-full bg-slate-50 text-slate-900 font-mono text-xs rounded-xl ps-9 pe-3 py-2 border border-slate-200 focus:outline-none focus:border-purple-500 shadow-2xs"
+                  />
+                </div>
               </div>
             </div>
 
             {/* Generate Action Button */}
             <button
+              id="btn-generate-passkey"
               type="button"
               onClick={handleGenerate}
               className="w-full py-3 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white text-xs font-bold shadow-md shadow-purple-950/20 transition-all active:scale-98 flex items-center justify-center gap-1.5"
             >
               <Sparkles className="w-4 h-4" />
-              <span>{isRtl ? 'توليد المفتاح الآن' : 'Generate License Key'}</span>
+              <span>{isRtl ? 'توليد مفتاح التفعيل الآن' : 'Generate Passkey Now'}</span>
             </button>
 
             {/* Output Display Box */}
             {generatedKey && (
               <div className="p-4 bg-purple-50/70 border border-purple-200 rounded-2xl space-y-3">
-                <div className="flex items-center justify-between text-xs text-purple-950">
+                <div className="flex items-center justify-between text-xs text-purple-950 gap-2">
                   <span className="font-bold flex items-center gap-1">
-                    <ShieldCheck className="w-4 h-4 text-purple-600" />
-                    <span>{isRtl ? 'المفتاح جاهز للتفعيل:' : 'Ready License Key:'}</span>
+                    <ShieldCheck className="w-4 h-4 text-purple-600 shrink-0" />
+                    <span>{isRtl ? 'المفتاح جاهز للإرسال:' : 'Passkey Ready to Send:'}</span>
                   </span>
-                  <span className="font-mono font-semibold text-[11px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-md border border-purple-200">
+                  <span className="font-mono font-semibold text-[11px] bg-purple-100 text-purple-800 px-2 py-0.5 rounded-md border border-purple-200 shrink-0">
                     {generatedPlanName}
                   </span>
                 </div>
@@ -289,11 +330,20 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
                   {generatedKey}
                 </div>
 
+                <div className="flex items-center justify-center gap-1.5 text-[11px] text-purple-700 font-medium">
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {isRtl
+                      ? 'مفتاح شامل يعمل فوراً على جهاز العميل بدون الحاجة للوصول لجهازه'
+                      : 'Universal passkey — works immediately on any client device remotely'}
+                  </span>
+                </div>
+
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={handleCopy}
-                    className="flex-1 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold border border-slate-200 transition-colors flex items-center justify-center gap-1 shadow-2xs"
+                    className="flex-1 py-2.5 rounded-xl bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold border border-slate-200 transition-colors flex items-center justify-center gap-1 shadow-2xs"
                   >
                     {copied ? (
                       <>
@@ -303,7 +353,7 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
                     ) : (
                       <>
                         <Copy className="w-3.5 h-3.5 text-slate-500" />
-                        <span>{isRtl ? 'نسخ المفتاح' : 'Copy'}</span>
+                        <span>{isRtl ? 'نسخ المفتاح' : 'Copy Key'}</span>
                       </>
                     )}
                   </button>
@@ -311,21 +361,21 @@ export const AdminKeyGeneratorModal: React.FC<AdminKeyGeneratorModalProps> = ({
                   <button
                     type="button"
                     onClick={handleSendWhatsApp}
-                    className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1 shadow-2xs"
+                    className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1 shadow-2xs"
                   >
                     <MessageSquare className="w-3.5 h-3.5" />
-                    <span>{isRtl ? 'إرسال عبر واتساب' : 'WhatsApp'}</span>
+                    <span>{isRtl ? 'إرسال عبر واتساب' : 'Send WhatsApp'}</span>
                   </button>
                 </div>
 
-                {/* Direct Activate on This Device */}
+                {/* Direct Activate on This Device (secondary option) */}
                 <button
                   type="button"
                   onClick={handleDirectActivate}
-                  className="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold transition-all flex items-center justify-center gap-1.5 shadow-sm active:scale-98"
+                  className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold border border-slate-200 transition-all flex items-center justify-center gap-1.5 active:scale-98"
                 >
-                  <Zap className="w-3.5 h-3.5 text-amber-300" />
-                  <span>{isRtl ? 'تفعيل فوري لهذا الجهاز بالمفتاح المُولَّد' : 'Activate This Device Directly'}</span>
+                  <Zap className="w-3.5 h-3.5 text-amber-500" />
+                  <span>{isRtl ? 'تفعيل هذا الجهاز مباشرة بهذا المفتاح' : 'Activate This Device Directly'}</span>
                 </button>
 
                 {directActivateMsg && (

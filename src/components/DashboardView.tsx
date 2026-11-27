@@ -23,6 +23,7 @@ import { BusinessProfile, Language, Party, Transaction } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, formatDate, formatShortDate } from '../utils/formatters';
 import { getDocumentNaming } from '../utils/messageEngine';
+import { useSecretMultiTap } from '../hooks/useSecretMultiTap';
 
 interface DashboardViewProps {
   metrics: {
@@ -42,6 +43,7 @@ interface DashboardViewProps {
   onSelectTransaction: (tx: Transaction) => void;
   onNavigateParties: (region?: string) => void;
   onEditTransaction?: (tx: Transaction) => void;
+  onOpenKeyGenerator?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -57,10 +59,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onSelectTransaction,
   onNavigateParties,
   onEditTransaction,
+  onOpenKeyGenerator,
 }) => {
   const t = getTranslation(lang);
   const currency = profile.currency || 'SAR';
   const isRtl = lang === 'ar';
+  const handleSecretOwnerTap = useSecretMultiTap(() => {
+    onOpenKeyGenerator?.();
+  }, 5);
 
   const getPartyName = (partyId: string) => {
     const p = parties.find((party) => party.id === partyId);
@@ -162,9 +168,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="flex items-center justify-between relative z-10">
           <div>
             <div className="flex items-center gap-2 mb-1">
-              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-sm border border-white/10">
+              <button
+                id="secret-owner-badge"
+                type="button"
+                onClick={handleSecretOwnerTap}
+                className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-sm border border-white/10 active:scale-95 transition-transform select-none"
+              >
                 {t.appName}
-              </span>
+              </button>
               <span className="text-xs text-cyan-100 flex items-center gap-1">
                 <Calendar className="w-3.5 h-3.5" />
                 {new Date().toLocaleDateString(isRtl ? 'ar-SA' : 'en-US', {
@@ -182,8 +193,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </p>
           </div>
 
-          {/* Business Logo or Avatar */}
-          <div className="w-14 h-14 rounded-2xl bg-white text-cyan-700 flex items-center justify-center font-black text-2xl shadow-sm overflow-hidden shrink-0">
+          {/* Business Logo or Avatar (also serves as stealth 5-click owner trigger) */}
+          <button
+            id="secret-owner-logo"
+            type="button"
+            onClick={handleSecretOwnerTap}
+            className="w-14 h-14 rounded-2xl bg-white text-cyan-700 flex items-center justify-center font-black text-2xl shadow-sm overflow-hidden shrink-0 active:scale-95 transition-transform select-none"
+          >
             {profile.logoBase64 ? (
               <img
                 src={profile.logoBase64}
@@ -193,7 +209,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             ) : (
               <span>{profile.name ? profile.name.charAt(0) : 'د'}</span>
             )}
-          </div>
+          </button>
         </div>
       </header>
 

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Smartphone, Monitor, Globe, QrCode } from 'lucide-react';
 import { Language } from '../types';
+import { useSecretMultiTap } from '../hooks/useSecretMultiTap';
 
 interface MobileFrameProps {
   children: React.ReactNode;
@@ -8,6 +9,7 @@ interface MobileFrameProps {
   lang: Language;
   onToggleLang: () => void;
   onOpenPhonePairing?: () => void;
+  onOpenKeyGenerator?: () => void;
 }
 
 export const MobileFrame: React.FC<MobileFrameProps> = ({
@@ -16,8 +18,12 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
   lang,
   onToggleLang,
   onOpenPhonePairing,
+  onOpenKeyGenerator,
 }) => {
   const [isMobileChassis, setIsMobileChassis] = useState(false);
+  const handleSecretOwnerTap = useSecretMultiTap(() => {
+    onOpenKeyGenerator?.();
+  }, 5);
 
   return (
     <div
@@ -40,9 +46,14 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
           <span className="font-semibold text-slate-800">
             {lang === 'ar' ? 'الدفتر الذكي' : 'Daftar Smart'}
           </span>
-          <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-cyan-50 text-cyan-700 border border-cyan-200">
+          <button
+            id="secret-owner-topbar-badge"
+            type="button"
+            onClick={handleSecretOwnerTap}
+            className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-cyan-50 text-cyan-700 border border-cyan-200 active:scale-95 transition-transform select-none"
+          >
             PRO v2.0
-          </span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2">

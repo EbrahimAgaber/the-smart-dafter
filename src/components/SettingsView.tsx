@@ -42,6 +42,7 @@ import { getLicenseStatus } from '../utils/licenseManager';
 import { openExternalUrl } from '../utils/formatters';
 import { SQLiteLedgerStore, StorageHealthStatus, StorageDiagnosticResult } from '../db/sqliteStorage';
 import { cloudSyncManager } from '../db/cloudSyncManager';
+import { useSecretMultiTap } from '../hooks/useSecretMultiTap';
 
 interface SettingsViewProps {
   profile: BusinessProfile;
@@ -88,7 +89,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [importStatus, setImportStatus] = useState<string>('');
   const [copiedLink, setCopiedLink] = useState(false);
-  const [devTapCount, setDevTapCount] = useState(0);
 
   useEffect(() => {
     setName(profile.name);
@@ -188,16 +188,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
-  const handleVersionTap = () => {
-    const next = devTapCount + 1;
-    if (next >= 5) {
-      setDevTapCount(0);
-      onOpenKeyGenerator?.();
-    } else {
-      setDevTapCount(next);
-      setTimeout(() => setDevTapCount(0), 3000);
-    }
-  };
+  const handleVersionTap = useSecretMultiTap(() => {
+    onOpenKeyGenerator?.();
+  }, 5);
 
   const [isSyncingUpdates, setIsSyncingUpdates] = useState(false);
 
@@ -1224,12 +1217,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{isRtl ? 'عن التطبيق والمشاركة' : 'About & Sharing'}</span>
           </div>
 
-          {/* Version badge with hidden 5-tap developer trigger */}
+          {/* Version badge with hidden 5-tap owner trigger */}
           <button
+            id="secret-owner-settings-version"
             type="button"
             onClick={handleVersionTap}
-            className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 transition-colors"
-            title={devTapCount > 0 ? `${5 - devTapCount} taps remaining` : 'v2.0 Production'}
+            className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 transition-colors active:scale-95 select-none"
           >
             v2.0 Production
           </button>
