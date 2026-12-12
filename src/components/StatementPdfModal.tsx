@@ -19,7 +19,7 @@ import { formatCurrency, formatDate, sanitizePhoneNumber, formatLocalPhoneInput,
 import type { jsPDF } from 'jspdf';
 import { generateStatementPdf, shareOrDownloadPdf } from '../utils/pdfGenerator';
 import { sharePdfToWhatsApp } from '../utils/whatsappShare';
-import { getDocumentNaming } from '../utils/messageEngine';
+import { getDocumentNaming, isSaleType, isSupplyType } from '../utils/messageEngine';
 
 interface StatementPdfModalProps {
   party: Party;
@@ -72,8 +72,8 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
 
       if (!tx.isVoided) {
         if (isCustomer) {
-          if (tx.type === 'SALE_CREDIT') {
-            debit = tx.totalAmount - tx.paidAmount;
+          if (isSaleType(tx.type)) {
+            debit = Math.max(0, tx.totalAmount - tx.paidAmount);
             rolling += debit;
           } else if (tx.type === 'PAYMENT_RECEIVED') {
             credit = tx.paidAmount;
@@ -81,8 +81,8 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
           }
         } else {
           // Distributor
-          if (tx.type === 'SUPPLY_CREDIT') {
-            credit = tx.totalAmount - tx.paidAmount;
+          if (isSupplyType(tx.type)) {
+            credit = Math.max(0, tx.totalAmount - tx.paidAmount);
             rolling += credit;
           } else if (tx.type === 'PAYMENT_PAID') {
             debit = tx.paidAmount;
@@ -592,7 +592,11 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
                           {row.tx.receiptNumber}
                         </td>
                         <td className="py-2 px-2 text-stone-900 text-xs max-w-[200px] truncate">
-                          {row.tx.notes || getDocumentNaming(row.tx.type, lang, Boolean(row.tx.taxAmount && row.tx.taxAmount > 0)).shortLabel}
+                          {row.tx.notes || getDocumentNaming(row.tx.type, lang, Boolean(row.tx.taxAmount && row.tx.taxAmount > 0), {
+                            totalAmount: row.tx.totalAmount,
+                            paidAmount: row.tx.paidAmount,
+                            settlementMode: row.tx.settlementMode,
+                          }).shortLabel}
                         </td>
                         <td className="py-2 px-2 text-end font-mono text-xs font-bold text-rose-700">
                           {row.debit > 0 ? formatCurrency(row.debit, currency, lang) : '-'}

@@ -8,12 +8,9 @@ import {
   ShoppingBag,
   Truck,
   Receipt,
-  FileText,
-  Share2,
   ChevronRight,
   ChevronLeft,
-  Sparkles,
-  Calendar,
+  Wallet,
   MapPin,
   Search,
   X,
@@ -22,8 +19,7 @@ import {
 import { BusinessProfile, Language, Party, Transaction } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, formatDate, formatShortDate } from '../utils/formatters';
-import { getDocumentNaming } from '../utils/messageEngine';
-import { useSecretMultiTap } from '../hooks/useSecretMultiTap';
+import { getDocumentNaming, getSettlementStatus, isSaleType, isSupplyType } from '../utils/messageEngine';
 
 interface DashboardViewProps {
   metrics: {
@@ -31,19 +27,25 @@ interface DashboardViewProps {
     totalIOwe: number;
     cashCollectedToday: number;
     netWorkingCapital: number;
+    cashSalesToday?: number;
+    creditSalesToday?: number;
+    totalSalesToday?: number;
+    receiptsToday?: number;
+    cashPurchasesToday?: number;
   };
   parties: Party[];
   recentTransactions: Transaction[];
   profile: BusinessProfile;
   lang: Language;
   onOpenNewSale: () => void;
+  onOpenCreditSale?: () => void;
   onOpenReceivePayment: () => void;
   onOpenNewSupply: () => void;
   onOpenPayDistributor: () => void;
+  onOpenDailyClosing?: () => void;
   onSelectTransaction: (tx: Transaction) => void;
   onNavigateParties: (region?: string) => void;
   onEditTransaction?: (tx: Transaction) => void;
-  onOpenKeyGenerator?: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -53,31 +55,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   profile,
   lang,
   onOpenNewSale,
+  onOpenCreditSale,
   onOpenReceivePayment,
   onOpenNewSupply,
   onOpenPayDistributor,
+  onOpenDailyClosing,
   onSelectTransaction,
   onNavigateParties,
   onEditTransaction,
-  onOpenKeyGenerator,
 }) => {
   const t = getTranslation(lang);
   const currency = profile.currency || 'SAR';
   const isRtl = lang === 'ar';
-  const handleSecretOwnerTap = useSecretMultiTap(() => {
-    onOpenKeyGenerator?.();
-  }, 5);
 
-  const getPartyName = (partyId: string) => {
-    const p = parties.find((party) => party.id === partyId);
-    return p ? p.name : (lang === 'ar' ? 'جهة غير محددة' : 'Unknown Party');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activityFilter, setActivityFilter] = useState<'ALL' | 'CASH' | 'CREDIT' | 'PAYMENTS'>('ALL');
+  const [editNotice, setEditNotice] = useState<string | null>(null);
+
+  const getPartyDisplayName = (tx: Transaction) => {
+    if (tx.walkInName && tx.walkInName.trim()) return tx.walkInName.trim();
+    const p = parties.find((party) => party.id === tx.partyId);
+    if (p) {
+      if (p.isSystemWalkIn) {
+        return p.type === 'CUSTOMER' ? t.walkInCashCustomer : t.walkInCashSupplier;
+      }
+      return p.name;
+    }
+    return isRtl ? 'عميل نقدي' : 'Cash Account';
   };
 
-  // Group outstanding customer credit by region / neighborhood for geographical distribution
+  // Group outstanding customer credit by region / neighborhood
   const regionalReceivables = useMemo(() => {
     const regionMap: Record<string, { totalDebt: number; count: number }> = {};
     parties
-      .filter((p) => p.type === 'CUSTOMER' && p.currentBalance > 0)
+      .filter((p) => !p.isSystemWalkIn && p.type === 'CUSTOMER' && p.currentBalance > 0)
       .forEach((p) => {
         let reg = (p.region || '').trim();
         if (!reg && p.address && p.address.trim()) {
@@ -98,9 +109,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .sort((a, b) => b.totalDebt - a.totalDebt);
   }, [parties, isRtl]);
 
-  const [searchQuery, setSearchQuery] = useState('');
-
-  // Helper to normalize digits and Arabic characters for resilient search
   const normalizeText = (str: string): string => {
     if (!str) return '';
     return str
@@ -108,38 +116,38 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       .replace(/[٠-٩]/g, (d) => '0123456789'['٠١٢٣٤٥٦٧٨٩'.indexOf(d)])
       .replace(/[أإآ]/g, 'ا')
       .replace(/ة/g, 'ه')
-      .replace(/[\u064B-\u065F]/g, ''); // strip Arabic tashkeel/diacritics
+      .replace(/[\u064B-\u065F]/g, '');
   };
 
-  // Filter transactions by date, party name, or notes
   const filteredTransactions = useMemo(() => {
     const rawQuery = searchQuery.trim();
-    if (!rawQuery) {
-      return recentTransactions;
-    }
-
     const q = normalizeText(rawQuery);
 
     return recentTransactions.filter((tx) => {
-      // 1. Party name & phone & address
+      // Activity settlement filter
+      if (activityFilter === 'CASH') {
+        const isInvoice = isSaleType(tx.type) || isSupplyType(tx.type);
+        if (!isInvoice || getSettlementStatus(tx) !== 'CASH') return false;
+      } else if (activityFilter === 'CREDIT') {
+        const isInvoice = isSaleType(tx.type) || isSupplyType(tx.type);
+        const st = getSettlementStatus(tx);
+        if (!isInvoice || (st !== 'CREDIT' && st !== 'PARTIAL')) return false;
+      } else if (activityFilter === 'PAYMENTS') {
+        if (tx.type !== 'PAYMENT_RECEIVED' && tx.type !== 'PAYMENT_PAID') return false;
+      }
+
+      if (!q) return true;
+
       const party = parties.find((p) => p.id === tx.partyId);
-      const partyNameNorm = normalizeText(party ? party.name : '');
+      const partyNameNorm = normalizeText(tx.walkInName || (party ? party.name : ''));
       const partyPhoneNorm = normalizeText(party ? party.phone : '');
-
-      // 2. Notes
       const notesNorm = normalizeText(tx.notes || '');
-
-      // 3. Receipt / Invoice number
       const receiptNumNorm = normalizeText(tx.receiptNumber || '');
-
-      // 4. Dates: raw ISO date, localized formatted dates in Arabic & English, and short dates
       const rawDateNorm = normalizeText(tx.date || '');
       const formattedArNorm = normalizeText(formatDate(tx.date, 'ar'));
       const formattedEnNorm = normalizeText(formatDate(tx.date, 'en'));
       const shortArNorm = normalizeText(formatShortDate(tx.date, 'ar'));
       const shortEnNorm = normalizeText(formatShortDate(tx.date, 'en'));
-
-      // 5. Line items (if applicable)
       const itemsNorm = normalizeText((tx.items || []).map((i) => i.name).join(' '));
 
       return (
@@ -155,510 +163,563 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         itemsNorm.includes(q)
       );
     });
-  }, [recentTransactions, parties, searchQuery]);
+  }, [recentTransactions, parties, searchQuery, activityFilter]);
+
+  const todayFormatted = new Date().toLocaleDateString(isRtl ? 'ar-SA' : 'en-US', {
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  const cashSalesToday = metrics.cashSalesToday ?? 0;
+  const creditSalesToday = metrics.creditSalesToday ?? 0;
 
   return (
-    <div id="dashboard-view" className="p-4 space-y-6">
-      {/* Business Header Banner */}
+    <div
+      id="dashboard-view"
+      className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-6 lg:space-y-8"
+    >
+      {/* Calm, Editorial Page Header */}
       <header
         id="dashboard-header"
-        className="bg-gradient-to-br from-cyan-600 to-cyan-800 p-5 rounded-3xl shadow-md relative overflow-hidden text-white"
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-4"
       >
-        <div className="absolute -top-10 -end-10 w-40 h-40 bg-white/10 rounded-full blur-3xl pointer-events-none" />
-        <div className="flex items-center justify-between relative z-10">
-          <div>
-            <div className="flex items-center gap-2 mb-1">
-              <button
-                id="secret-owner-badge"
-                type="button"
-                onClick={handleSecretOwnerTap}
-                className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-white/20 backdrop-blur-sm border border-white/10 active:scale-95 transition-transform select-none"
-              >
-                {t.appName}
-              </button>
-              <span className="text-xs text-cyan-100 flex items-center gap-1">
-                <Calendar className="w-3.5 h-3.5" />
-                {new Date().toLocaleDateString(isRtl ? 'ar-SA' : 'en-US', {
-                  month: 'short',
-                  day: 'numeric',
-                  year: 'numeric',
-                })}
-              </span>
-            </div>
-            <h1 className="text-xl font-bold mt-1">
-              {profile.name || t.appName}
-            </h1>
-            <p className="text-sm text-cyan-100/90 mt-0.5">
-              {t.tagline}
-            </p>
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-slate-500">
+            {todayFormatted}
           </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight mt-0.5 truncate">
+            {profile.name || t.appName}
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            {isRtl
+              ? 'إدارة المبيعات النقدية والآجلة، المشتريات، والصندوق اليومي'
+              : 'Manage cash & credit sales, purchases, and daily cash flow'}
+          </p>
+        </div>
 
-          {/* Business Logo or Avatar (also serves as stealth 5-click owner trigger) */}
+        <div className="hidden sm:flex items-center gap-2.5 shrink-0">
+          {onOpenDailyClosing && (
+            <button
+              type="button"
+              onClick={onOpenDailyClosing}
+              className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold border border-slate-200 transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Receipt className="w-4 h-4 text-slate-500" />
+              <span>{t.dailyCashClosing}</span>
+            </button>
+          )}
           <button
-            id="secret-owner-logo"
             type="button"
-            onClick={handleSecretOwnerTap}
-            className="w-14 h-14 rounded-2xl bg-white text-cyan-700 flex items-center justify-center font-black text-2xl shadow-sm overflow-hidden shrink-0 active:scale-95 transition-transform select-none"
+            onClick={onOpenNewSale}
+            className="min-h-[42px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-xs font-bold transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer"
           >
-            {profile.logoBase64 ? (
-              <img
-                src={profile.logoBase64}
-                alt="Logo"
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <span>{profile.name ? profile.name.charAt(0) : 'د'}</span>
-            )}
+            <Coins className="w-4 h-4" />
+            <span>{t.newCashSale}</span>
           </button>
         </div>
       </header>
 
-      {/* Primary KPI Cards (Owed to Me, I Owe, Cash Collected, Working Capital) */}
-      <div id="kpi-cards-grid" className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        {/* Card 1: Total Money Owed to Me (مستحقات - له) */}
-        <div
-          id="kpi-card-owed-to-me"
-          onClick={() => onNavigateParties()}
-          className="bg-white hover:bg-slate-50 cursor-pointer p-4 rounded-3xl border border-slate-100 shadow-sm transition-all group"
-        >
-          <div className="flex items-center justify-between mb-3">
-            <div className="w-10 h-10 rounded-xl bg-green-50 text-green-600 flex items-center justify-center">
-              <TrendingUp className="w-5 h-5" />
-            </div>
-            <span className="text-xs font-bold text-green-700 bg-green-50 px-2 py-1 rounded-lg">
-              {isRtl ? 'له (مستحق)' : 'Receivables'}
-            </span>
-          </div>
-
-          <div className="text-sm text-slate-500 font-medium truncate">
-            {t.totalReceivable}
-          </div>
-          <div className="text-lg sm:text-xl font-black text-slate-900 mt-1 tracking-tight font-mono">
-            {formatCurrency(metrics.totalOwedToMe, currency, lang)}
-          </div>
-        </div>
-
-        {/* Card 2: Total Money I Owe (التزامات - عليه) */}
-        <div
-          id="kpi-card-i-owe"
-          onClick={() => onNavigateParties()}
-          className="bg-white hover:bg-slate-50 cursor-pointer p-4 rounded-3xl border border-slate-100 shadow-sm transition-all group"
-        >
-          <div className="flex items-center justify-between mb-3">
-            <div className="w-10 h-10 rounded-xl bg-red-50 text-red-500 flex items-center justify-center">
-              <TrendingDown className="w-5 h-5" />
-            </div>
-            <span className="text-xs font-bold text-red-700 bg-red-50 px-2 py-1 rounded-lg">
-              {isRtl ? 'عليه (التزام)' : 'Payables'}
-            </span>
-          </div>
-
-          <div className="text-sm text-slate-500 font-medium truncate">
-            {t.totalPayable}
-          </div>
-          <div className="text-lg sm:text-xl font-black text-slate-900 mt-1 tracking-tight font-mono">
-            {formatCurrency(metrics.totalIOwe, currency, lang)}
-          </div>
-        </div>
-
-        {/* Card 3: Cash Collected Today */}
-        <div
+      {/* Primary KPI Grid (Single Elevation, Zero Pill Clutter, Tabular Figures) */}
+      <section
+        id="kpi-cards-grid"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4"
+      >
+        <button
+          type="button"
           id="kpi-card-cash-collected"
-          className="bg-white hover:bg-slate-50 p-4 rounded-3xl border border-slate-100 shadow-sm transition-all"
+          onClick={onOpenDailyClosing}
+          className="text-start bg-white hover:border-slate-300 p-4 sm:p-5 rounded-2xl border border-slate-200/80 transition-colors cursor-pointer space-y-2"
         >
-          <div className="flex items-center justify-between mb-3">
-            <div className="w-10 h-10 rounded-xl bg-cyan-50 text-cyan-600 flex items-center justify-center">
-              <Coins className="w-5 h-5" />
-            </div>
-            <span className="text-[11px] font-bold text-cyan-700 bg-cyan-50 px-2 py-1 rounded-lg">
-              {isRtl ? 'تحصيل اليوم' : 'Today'}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 truncate">
+              {t.cashCollectedToday}
             </span>
+            <Coins className="w-4 h-4 text-emerald-600 shrink-0" />
           </div>
-          <div className="text-sm text-slate-500 font-medium truncate">
-            {t.cashCollectedToday}
-          </div>
-          <div className="text-lg sm:text-xl font-black text-slate-900 mt-1 tracking-tight font-mono">
+          <div className="text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
             {formatCurrency(metrics.cashCollectedToday, currency, lang)}
           </div>
-        </div>
+          <div className="text-[11px] font-medium text-slate-500 font-mono tabular-nums truncate">
+            {isRtl
+              ? `نقدي ${formatCurrency(cashSalesToday, currency, lang)} · آجل ${formatCurrency(creditSalesToday, currency, lang)}`
+              : `Cash ${formatCurrency(cashSalesToday, currency, lang)} · Credit ${formatCurrency(creditSalesToday, currency, lang)}`}
+          </div>
+        </button>
 
-        {/* Card 4: Working Capital / Net Liquidity */}
+        <button
+          type="button"
+          id="kpi-card-owed-to-me"
+          onClick={() => onNavigateParties()}
+          className="text-start bg-white hover:border-slate-300 p-4 sm:p-5 rounded-2xl border border-slate-200/80 transition-colors cursor-pointer space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 truncate">
+              {t.totalReceivable}
+            </span>
+            <TrendingUp className="w-4 h-4 text-cyan-700 shrink-0" />
+          </div>
+          <div className="text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
+            {formatCurrency(metrics.totalOwedToMe, currency, lang)}
+          </div>
+          <div className="text-[11px] font-medium text-cyan-700">
+            {isRtl ? 'مستحقات لدى العملاء' : 'Customer receivables'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          id="kpi-card-i-owe"
+          onClick={() => onNavigateParties()}
+          className="text-start bg-white hover:border-slate-300 p-4 sm:p-5 rounded-2xl border border-slate-200/80 transition-colors cursor-pointer space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 truncate">
+              {t.totalPayable}
+            </span>
+            <TrendingDown className="w-4 h-4 text-rose-600 shrink-0" />
+          </div>
+          <div className="text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
+            {formatCurrency(metrics.totalIOwe, currency, lang)}
+          </div>
+          <div className="text-[11px] font-medium text-rose-700">
+            {isRtl ? 'التزامات للموردين' : 'Supplier payables'}
+          </div>
+        </button>
+
         <div
           id="kpi-card-working-capital"
-          className="bg-white hover:bg-slate-50 p-4 rounded-3xl border border-slate-100 shadow-sm transition-all"
+          className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200/80 space-y-2"
         >
-          <div className="flex items-center justify-between mb-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <Sparkles className="w-5 h-5" />
-            </div>
-            <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2 py-1 rounded-lg">
-              {isRtl ? 'الصافي' : 'Net'}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-500 truncate">
+              {isRtl ? 'صافي رأس المال' : 'Net Position'}
             </span>
+            <Wallet className="w-4 h-4 text-slate-500 shrink-0" />
           </div>
-          <div className="text-sm text-slate-500 font-medium truncate">
-            {isRtl ? 'صافي رأس المال' : 'Net Capital'}
-          </div>
-          <div className="text-lg sm:text-xl font-black text-slate-900 mt-1 tracking-tight font-mono">
+          <div className="text-lg sm:text-2xl font-bold text-slate-900 font-mono tabular-nums tracking-tight">
             {formatCurrency(metrics.netWorkingCapital, currency, lang)}
           </div>
+          <div className="text-[11px] font-medium text-slate-500">
+            {isRtl ? 'صافي المستحقات - الالتزامات' : 'Receivables minus payables'}
+          </div>
         </div>
-      </div>
+      </section>
 
-      {/* Quick Action Bar */}
-      <div id="quick-action-bar-container" className="space-y-3">
-        <h3 className="text-sm font-bold text-slate-900 px-1">
+      {/* Quick Actions Strip (Dynamic Cash + Credit + Supplies + Cash Closing) */}
+      <section id="quick-action-bar-container" className="space-y-3">
+        <h2 className="text-xs font-bold text-slate-500">
           {t.quickActions}
-        </h3>
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          {/* Quick 1: New Credit Sale */}
+        </h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 sm:gap-3">
           <button
-            id="btn-quick-credit-sale"
+            type="button"
+            id="btn-quick-cash-sale"
             onClick={onOpenNewSale}
-            className="flex flex-col items-center justify-center gap-2 p-4 rounded-3xl bg-white hover:bg-slate-50 text-slate-900 font-bold text-sm shadow-sm transition-all border border-slate-100 min-h-[96px]"
+            className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-emerald-50/40 border border-slate-200/80 hover:border-emerald-300 text-start transition-colors min-h-[58px] cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-2xl bg-green-50 text-green-600 flex items-center justify-center">
-              <ShoppingBag className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <Coins className="w-4 h-4" />
             </div>
-            <div className="text-center">
-              <div className="leading-tight">{t.newCreditSale}</div>
-            </div>
+            <span className="text-xs font-bold text-slate-800 leading-snug">
+              {t.newCashSale}
+            </span>
           </button>
 
-          {/* Quick 2: Receive Payment */}
           <button
+            type="button"
+            id="btn-quick-credit-sale"
+            onClick={onOpenCreditSale || onOpenNewSale}
+            className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/80 hover:border-slate-300 text-start transition-colors min-h-[58px] cursor-pointer"
+          >
+            <div className="w-9 h-9 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
+              <ShoppingBag className="w-4 h-4" />
+            </div>
+            <span className="text-xs font-bold text-slate-800 leading-snug">
+              {t.newCreditSale}
+            </span>
+          </button>
+
+          <button
+            type="button"
             id="btn-quick-receive-payment"
             onClick={onOpenReceivePayment}
-            className="flex flex-col items-center justify-center gap-2 p-4 rounded-3xl bg-white hover:bg-slate-50 text-slate-900 font-bold text-sm shadow-sm transition-all border border-slate-100 min-h-[96px]"
+            className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/80 hover:border-slate-300 text-start transition-colors min-h-[58px] cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-2xl bg-cyan-50 text-cyan-600 flex items-center justify-center">
-              <ArrowDownLeft className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl bg-cyan-50 text-cyan-700 flex items-center justify-center shrink-0">
+              <ArrowDownLeft className="w-4 h-4" />
             </div>
-            <div className="text-center">
-              <div className="leading-tight">{t.receivePayment}</div>
-            </div>
+            <span className="text-xs font-bold text-slate-800 leading-snug">
+              {t.receivePayment}
+            </span>
           </button>
 
-          {/* Quick 3: New Supply Intake */}
           <button
+            type="button"
             id="btn-quick-supply-intake"
             onClick={onOpenNewSupply}
-            className="flex flex-col items-center justify-center gap-2 p-4 rounded-3xl bg-white hover:bg-slate-50 text-slate-900 font-bold text-sm shadow-sm transition-all border border-slate-100 min-h-[96px]"
+            className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/80 hover:border-slate-300 text-start transition-colors min-h-[58px] cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-2xl bg-amber-50 text-amber-500 flex items-center justify-center">
-              <Truck className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <Truck className="w-4 h-4" />
             </div>
-            <div className="text-center">
-              <div className="leading-tight">{t.newSupplyIntake}</div>
-            </div>
+            <span className="text-xs font-bold text-slate-800 leading-snug">
+              {t.newSupplyIntake}
+            </span>
           </button>
 
-          {/* Quick 4: Pay Distributor */}
           <button
+            type="button"
             id="btn-quick-pay-distributor"
             onClick={onOpenPayDistributor}
-            className="flex flex-col items-center justify-center gap-2 p-4 rounded-3xl bg-white hover:bg-slate-50 text-slate-900 font-bold text-sm shadow-sm transition-all border border-slate-100 min-h-[96px]"
+            className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/80 hover:border-slate-300 text-start transition-colors min-h-[58px] cursor-pointer"
           >
-            <div className="w-10 h-10 rounded-2xl bg-purple-50 text-purple-500 flex items-center justify-center">
-              <ArrowUpRight className="w-5 h-5" />
+            <div className="w-9 h-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+              <ArrowUpRight className="w-4 h-4" />
             </div>
-            <div className="text-center">
-              <div className="leading-tight">{t.payDistributor}</div>
-            </div>
+            <span className="text-xs font-bold text-slate-800 leading-snug">
+              {t.payDistributor}
+            </span>
+          </button>
+
+          {onOpenDailyClosing && (
+            <button
+              type="button"
+              id="btn-quick-daily-closing"
+              onClick={onOpenDailyClosing}
+              className="flex items-center gap-2.5 p-3.5 rounded-2xl bg-white hover:bg-slate-50 border border-slate-200/80 hover:border-slate-300 text-start transition-colors min-h-[58px] cursor-pointer"
+            >
+              <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                <Receipt className="w-4 h-4" />
+              </div>
+              <span className="text-xs font-bold text-slate-800 leading-snug">
+                {t.dailyCashClosing}
+              </span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      {editNotice && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{editNotice}</span>
+          <button
+            type="button"
+            onClick={() => setEditNotice(null)}
+            className="p-1 text-amber-700 hover:text-amber-900"
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      )}
 
-      {/* Dual Column Layout on Desktop: Main Activity & Regional Breakdown */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pt-2 items-start">
-        {/* Column 1: Recent Transactions Section with Global Search Bar (Takes 7-8 cols on lg) */}
-        <div id="recent-activity-section" className="lg:col-span-7 xl:col-span-8 space-y-3">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-2">
-              <h3 className="text-sm font-bold text-slate-900">
-                {searchQuery.trim()
-                  ? (isRtl ? `نتائج البحث (${filteredTransactions.length})` : `Search Results (${filteredTransactions.length})`)
+      {/* Main Two-Column Content Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Column 1: Recent Transactions (8 cols on lg) */}
+        <section
+          id="recent-activity-section"
+          className="lg:col-span-8 bg-white rounded-2xl border border-slate-200/80 overflow-hidden"
+        >
+          {/* Section Header, Filter & Search */}
+          <div className="p-4 sm:p-5 border-b border-slate-100 space-y-3.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h2 className="text-sm font-bold text-slate-900">
+                {searchQuery.trim() || activityFilter !== 'ALL'
+                  ? isRtl
+                    ? `نتائج العرض (${filteredTransactions.length})`
+                    : `Filtered Entries (${filteredTransactions.length})`
                   : t.recentActivity}
-              </h3>
-              {searchQuery.trim() && (
-                <span className="text-[10px] font-bold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded-full border border-cyan-200">
-                  {isRtl ? 'تصفية نشطة' : 'Filter active'}
-                </span>
-              )}
-            </div>
-            <button
-              id="btn-dashboard-view-parties"
-              onClick={() => onNavigateParties()}
-              className="text-sm text-cyan-600 hover:text-cyan-700 font-semibold flex items-center gap-1 transition-colors"
-            >
-              <span>{t.viewAll}</span>
-              {isRtl ? <ChevronLeft className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-            </button>
-          </div>
+              </h2>
 
-        {/* Global Transaction Search Bar */}
-        {recentTransactions.length > 0 && (
-          <div id="transaction-search-container" className="space-y-1.5">
-            <div className="relative flex items-center">
-              <Search
-                className={`w-4 h-4 text-slate-400 absolute ${
-                  isRtl ? 'right-3.5' : 'left-3.5'
-                } pointer-events-none`}
-              />
-              <input
-                id="input-transaction-search"
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setSearchQuery('');
-                }}
-                placeholder={t.searchTransactionsPlaceholder}
-                className={`w-full bg-white border border-slate-200 focus:border-cyan-600 focus:ring-3 focus:ring-cyan-500/15 rounded-2xl py-2.5 text-xs font-medium text-slate-900 placeholder:text-slate-400 transition-all outline-none shadow-2xs ${
-                  isRtl ? 'pr-10 pl-10' : 'pl-10 pr-10'
-                }`}
-                aria-label={t.searchTransactionsLabel}
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  id="btn-clear-transaction-search"
-                  onClick={() => setSearchQuery('')}
-                  className={`absolute ${
-                    isRtl ? 'left-2.5' : 'right-2.5'
-                  } p-1 text-slate-400 hover:text-slate-700 rounded-full hover:bg-slate-100 transition-colors`}
-                  title={t.clearSearch}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
+              {/* Interactive Cash / Credit / Payments Filter */}
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl text-xs">
+                {(
+                  [
+                    { id: 'ALL', label: isRtl ? 'الكل' : 'All' },
+                    { id: 'CASH', label: isRtl ? 'نقدي' : 'Cash' },
+                    { id: 'CREDIT', label: isRtl ? 'آجل' : 'Credit' },
+                    { id: 'PAYMENTS', label: isRtl ? 'سندات' : 'Payments' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActivityFilter(tab.id)}
+                    className={`px-2.5 py-1.5 rounded-lg font-bold transition-colors whitespace-nowrap cursor-pointer ${
+                      activityFilter === tab.id
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
-            {/* Active search filter details & clear action */}
-            {searchQuery.trim() && (
-              <div className="flex items-center justify-between text-xs px-1 text-slate-500">
-                <span className="text-[11px]">
-                  {isRtl
-                    ? `عرض ${filteredTransactions.length} من إجمالي ${recentTransactions.length} حركة`
-                    : `Showing ${filteredTransactions.length} of ${recentTransactions.length} entries`}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  className="text-[11px] text-cyan-600 hover:text-cyan-700 font-bold underline underline-offset-2"
-                >
-                  {t.clearSearch}
-                </button>
+            {recentTransactions.length > 0 && (
+              <div id="transaction-search-container" className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  id="input-transaction-search"
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') setSearchQuery('');
+                  }}
+                  placeholder={t.searchTransactionsPlaceholder}
+                  aria-label={t.searchTransactionsLabel}
+                  className="w-full min-h-[42px] bg-slate-50 focus:bg-white border border-slate-200 focus:border-cyan-600 focus:ring-2 focus:ring-cyan-600/10 rounded-xl ps-10 pe-10 py-2 text-xs text-slate-900 placeholder:text-slate-400 transition-all outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    id="btn-clear-transaction-search"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[36px] min-h-[36px] flex items-center justify-center text-slate-400 hover:text-slate-700"
+                    title={t.clearSearch}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
               </div>
             )}
           </div>
-        )}
 
-        {/* State 1: No transactions in the app at all */}
-        {recentTransactions.length === 0 ? (
-          <div className="bg-white rounded-3xl p-8 text-center border border-slate-100 shadow-sm">
-            <Receipt className="w-10 h-10 mx-auto text-slate-300 mb-3" />
-            <p className="text-sm text-slate-500">{t.noTransactionsYet}</p>
-          </div>
-        ) : filteredTransactions.length === 0 ? (
-          /* State 2: Active search returned 0 results */
-          <div className="bg-white rounded-3xl p-7 text-center border border-slate-100 shadow-sm space-y-3">
-            <div className="w-12 h-12 rounded-2xl bg-cyan-50 text-cyan-600 flex items-center justify-center mx-auto">
-              <Search className="w-6 h-6" />
+          {/* Transaction List States */}
+          {recentTransactions.length === 0 ? (
+            <div className="p-10 text-center space-y-2">
+              <Receipt className="w-9 h-9 mx-auto text-slate-300" />
+              <p className="text-sm font-medium text-slate-500">{t.noTransactionsYet}</p>
             </div>
-            <div>
-              <h4 className="text-sm font-bold text-slate-800">
-                {t.noMatchingTransactions}
-              </h4>
-              <p className="text-xs text-slate-400 mt-1 max-w-xs mx-auto leading-relaxed">
-                {isRtl
-                  ? `لم نجد أي عمليات مطابقة لـ "${searchQuery}" في رقم السند أو اسم الجهة أو الملاحظات`
-                  : `No records matched "${searchQuery}" in receipt number, party name, or notes`}
-              </p>
+          ) : filteredTransactions.length === 0 ? (
+            <div className="p-10 text-center space-y-3">
+              <Search className="w-8 h-8 mx-auto text-slate-300" />
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">{t.noMatchingTransactions}</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  {searchQuery.trim()
+                    ? isRtl
+                      ? `لا توجد عمليات مطابقة لـ "${searchQuery}"`
+                      : `No entries matched "${searchQuery}"`
+                    : isRtl
+                    ? 'لا توجد عمليات ضمن هذا التصنيف حالياً'
+                    : 'No entries in this category yet'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setActivityFilter('ALL');
+                }}
+                className="min-h-[38px] px-4 py-1.5 text-xs font-bold text-cyan-700 bg-cyan-50 hover:bg-cyan-100 rounded-xl transition-colors cursor-pointer"
+              >
+                {t.clearFilters}
+              </button>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {(searchQuery.trim() || activityFilter !== 'ALL'
+                ? filteredTransactions
+                : filteredTransactions.slice(0, 8)
+              ).map((tx) => {
+                const partyName = getPartyDisplayName(tx);
+                const txNaming = getDocumentNaming(
+                  tx.type,
+                  lang,
+                  Boolean(tx.taxAmount && tx.taxAmount > 0),
+                  {
+                    totalAmount: tx.totalAmount,
+                    paidAmount: tx.paidAmount,
+                    settlementMode: tx.settlementMode,
+                  }
+                );
+                const isInvoice = isSaleType(tx.type) || isSupplyType(tx.type);
+                const settlement = getSettlementStatus(tx);
+                const debtDelta = Math.max(0, Math.round((tx.totalAmount - tx.paidAmount) * 100) / 100);
+
+                return (
+                  <div
+                    key={tx.id}
+                    id={`tx-card-${tx.id}`}
+                    onClick={() => onSelectTransaction(tx)}
+                    className="px-4 sm:px-5 py-3.5 hover:bg-slate-50/80 cursor-pointer transition-colors flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-slate-900 truncate">
+                        {partyName}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+                        <span className="font-mono tabular-nums font-semibold text-slate-600">
+                          {tx.receiptNumber}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>{txNaming.shortLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatShortDate(tx.date, lang)}</span>
+                      </div>
+                      {tx.notes && (
+                        <div className="text-xs text-slate-400 truncate mt-0.5">
+                          {tx.notes}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-end">
+                        <div className="text-sm font-bold text-slate-900 font-mono tabular-nums">
+                          {formatCurrency(tx.totalAmount, currency, lang)}
+                        </div>
+                        {isInvoice && settlement === 'CASH' && (
+                          <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                            {isRtl ? 'نقدي · مسدد' : 'Cash · Paid'}
+                          </div>
+                        )}
+                        {isInvoice && settlement === 'PARTIAL' && (
+                          <div className="text-[11px] font-semibold text-amber-700 font-mono tabular-nums mt-0.5">
+                            {isRtl
+                              ? `جزئي · متبقي +${formatCurrency(debtDelta, currency, lang)}`
+                              : `Partial · Due +${formatCurrency(debtDelta, currency, lang)}`}
+                          </div>
+                        )}
+                        {isInvoice && settlement === 'CREDIT' && debtDelta > 0 && (
+                          <div className="text-[11px] font-semibold text-rose-600 font-mono tabular-nums mt-0.5">
+                            {isRtl
+                              ? `آجل +${formatCurrency(debtDelta, currency, lang)}`
+                              : `Credit +${formatCurrency(debtDelta, currency, lang)}`}
+                          </div>
+                        )}
+                        {tx.type === 'PAYMENT_RECEIVED' && (
+                          <div className="text-[11px] font-semibold text-emerald-700 mt-0.5">
+                            {isRtl ? 'تم التحصيل' : 'Collected'}
+                          </div>
+                        )}
+                        {tx.type === 'PAYMENT_PAID' && (
+                          <div className="text-[11px] font-semibold text-cyan-700 mt-0.5">
+                            {isRtl ? 'سند صرف' : 'Paid'}
+                          </div>
+                        )}
+                        {tx.type === 'QUOTATION' && (
+                          <div className="text-[11px] font-semibold text-indigo-700 mt-0.5">
+                            {isRtl ? 'عرض سعر' : 'Quotation'}
+                          </div>
+                        )}
+                      </div>
+
+                      {!tx.isVoided &&
+                        onEditTransaction &&
+                        (isSaleType(tx.type) ||
+                          isSupplyType(tx.type) ||
+                          tx.type === 'RETURN_SALE' ||
+                          tx.type === 'QUOTATION') &&
+                        (() => {
+                          const txTime = new Date(tx.date).getTime();
+                          const elapsedMs = Date.now() - txTime;
+                          const isWithin5Days =
+                            !isNaN(txTime) && elapsedMs <= 5 * 24 * 60 * 60 * 1000;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isWithin5Days) {
+                                  onEditTransaction(tx);
+                                } else {
+                                  setEditNotice(
+                                    isRtl
+                                      ? 'انتهت مهلة التعديل (مسموح خلال 5 أيام فقط من تاريخ الإصدار)'
+                                      : 'Modification period expired (5-day limit)'
+                                  );
+                                }
+                              }}
+                              title={t.editInvoice}
+                              aria-label={t.editInvoice}
+                              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl transition-colors ${
+                                isWithin5Days
+                                  ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50 cursor-pointer'
+                                  : 'text-slate-200 cursor-not-allowed'
+                              }`}
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                          );
+                        })()}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {!searchQuery.trim() && activityFilter === 'ALL' && filteredTransactions.length > 8 && (
+                <div className="p-3 bg-slate-50/60 text-center">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateParties()}
+                    className="w-full min-h-[40px] text-xs font-semibold text-cyan-700 hover:text-cyan-800 transition-colors cursor-pointer"
+                  >
+                    {isRtl
+                      ? `عرض جميع العمليات في سجل الحسابات (+${filteredTransactions.length - 8})`
+                      : `View all ledger entries (+${filteredTransactions.length - 8} more)`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Column 2: Regional Receivables (4 cols on lg) */}
+        <section
+          id="regional-receivables-section"
+          className="lg:col-span-4 bg-white rounded-2xl border border-slate-200/80 overflow-hidden"
+        >
+          <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <MapPin className="w-4 h-4 text-cyan-700 shrink-0" />
+              <h2 className="text-sm font-bold text-slate-900 truncate">
+                {t.regionalReceivables}
+              </h2>
             </div>
             <button
               type="button"
-              onClick={() => setSearchQuery('')}
-              className="px-4 py-2 text-xs font-bold text-cyan-700 bg-cyan-50 hover:bg-cyan-100 rounded-xl transition-colors inline-block"
+              onClick={() => onNavigateParties()}
+              className="text-xs text-cyan-700 hover:text-cyan-800 font-semibold whitespace-nowrap cursor-pointer"
             >
-              {t.clearSearch}
+              {t.viewAll}
             </button>
           </div>
-        ) : (
-          /* State 3: Display transactions */
-          <div className="space-y-3">
-            {(searchQuery.trim() ? filteredTransactions : filteredTransactions.slice(0, 6)).map((tx) => {
-              const partyName = getPartyName(tx.partyId);
-              const txNaming = getDocumentNaming(tx.type, lang, Boolean(tx.taxAmount && tx.taxAmount > 0));
 
-              return (
-                <div
-                  key={tx.id}
-                  id={`tx-card-${tx.id}`}
-                  onClick={() => onSelectTransaction(tx)}
-                  className="bg-white hover:bg-slate-50 cursor-pointer p-4 rounded-3xl border border-slate-100 transition-all flex items-center justify-between group shadow-sm"
+          {regionalReceivables.length > 0 ? (
+            <div className="divide-y divide-slate-100">
+              {regionalReceivables.slice(0, 6).map((r) => (
+                <button
+                  key={r.region}
+                  type="button"
+                  onClick={() => onNavigateParties(r.region)}
+                  className="w-full px-4 sm:px-5 py-3.5 hover:bg-slate-50/80 transition-colors flex items-center justify-between gap-3 text-start cursor-pointer"
                 >
-                  <div className="flex items-center gap-3 min-w-0">
-                    {/* Icon Badge */}
-                    <div
-                      className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 text-base ${txNaming.badgeBg} ${txNaming.badgeText} border ${txNaming.badgeBorder}`}
-                    >
-                      <span>{txNaming.icon}</span>
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-800 truncate">
+                      {r.region}
                     </div>
-
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 truncate">
-                        {partyName}
-                      </div>
-                      <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-1 flex-wrap">
-                        <span className="font-mono text-slate-400 font-bold">
-                          {tx.receiptNumber}
-                        </span>
-                        <span>•</span>
-                        <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${txNaming.badgeBg} ${txNaming.badgeText}`}>
-                          {txNaming.shortLabel}
-                        </span>
-                        <span>•</span>
-                        <span>{formatDate(tx.date, lang)}</span>
-                      </div>
-                      {tx.notes && (
-                        <div className="text-[11px] text-slate-500 truncate mt-1 flex items-center gap-1">
-                          <FileText className="w-3 h-3 text-slate-400 shrink-0" />
-                          <span className="truncate">{tx.notes}</span>
-                        </div>
-                      )}
+                    <div className="text-xs text-slate-500 font-mono tabular-nums mt-0.5">
+                      {r.count} {isRtl ? 'عملاء' : 'clients'}
                     </div>
                   </div>
-
-                  {/* Financial amount and delta badge */}
-                  <div className="flex items-center gap-2 shrink-0 ps-2">
-                    <div className="text-end">
-                      <div className="text-sm font-black text-slate-900 font-mono">
-                        {formatCurrency(tx.totalAmount, currency, lang)}
-                      </div>
-                      {tx.paidAmount > 0 && tx.type === 'SALE_CREDIT' && (
-                        <div className="text-[11px] text-green-600 font-mono font-medium mt-0.5">
-                          {isRtl ? `مسدد: ${formatCurrency(tx.paidAmount, currency, lang)}` : `Paid: ${formatCurrency(tx.paidAmount, currency, lang)}`}
-                        </div>
-                      )}
-                      {tx.type === 'QUOTATION' && (
-                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md inline-block mt-1 border ${tx.isQuotationConverted ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-indigo-700 bg-indigo-50 border-indigo-200'}`}>
-                          {tx.isQuotationConverted ? (isRtl ? 'محوّل لفاتورة' : 'Converted') : (isRtl ? 'عرض سعر' : 'Quotation')}
-                        </span>
-                      )}
-                      {tx.type === 'RETURN_SALE' && (
-                        <span className="text-[11px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded-md inline-block mt-1 font-mono">
-                          {isRtl ? `مرتجع: -${formatCurrency(tx.totalAmount - tx.paidAmount, currency, lang)}` : `Return: -${formatCurrency(tx.totalAmount - tx.paidAmount, currency, lang)}`}
-                        </span>
-                      )}
-                      {(tx.type === 'SALE_CREDIT' || tx.type === 'SUPPLY_CREDIT') && tx.totalAmount - tx.paidAmount > 0 && (
-                        <span className="text-[11px] font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded-md inline-block mt-1 font-mono">
-                          {isRtl ? `آجل: +${formatCurrency(tx.totalAmount - tx.paidAmount, currency, lang)}` : `Debt: +${formatCurrency(tx.totalAmount - tx.paidAmount, currency, lang)}`}
-                        </span>
-                      )}
-                      {tx.type === 'PAYMENT_RECEIVED' && (
-                        <span className="text-[11px] font-bold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded-md inline-block mt-1">
-                          {isRtl ? `تم التحصيل` : `Collected`}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Quick Edit button (within 5-day grace period) */}
-                    {!tx.isVoided && onEditTransaction && (tx.type === 'SALE_CREDIT' || tx.type === 'SUPPLY_CREDIT' || tx.type === 'RETURN_SALE' || tx.type === 'QUOTATION') && (() => {
-                      const txTime = new Date(tx.date).getTime();
-                      const elapsedMs = Date.now() - txTime;
-                      const isWithin5Days = !isNaN(txTime) && elapsedMs <= 5 * 24 * 60 * 60 * 1000;
-                      const remainingDays = isWithin5Days ? Math.ceil(Math.max(0, 5 * 24 * 60 * 60 * 1000 - elapsedMs) / (1000 * 60 * 60 * 24)) : 0;
-                      return (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (isWithin5Days) {
-                              onEditTransaction(tx);
-                            } else {
-                              alert(isRtl ? 'انتهت مهلة التعديل (مسموح خلال 5 أيام فقط من تاريخ الإصدار)' : 'Modification period expired (5 days limit)');
-                            }
-                          }}
-                          title={isWithin5Days
-                            ? `${t.editInvoice} (${isRtl ? `متبقي ${remainingDays} أيام` : `${remainingDays} days remaining`})`
-                            : (isRtl ? 'انتهت مهلة التعديل (5 أيام)' : '5-day edit period expired')}
-                          aria-label={t.editInvoice}
-                          className={`min-w-[34px] min-h-[34px] p-2 flex items-center justify-center rounded-xl transition-all ${
-                            isWithin5Days
-                              ? 'text-slate-400 hover:text-amber-600 hover:bg-amber-50 active:scale-95 border border-transparent hover:border-amber-200'
-                              : 'text-slate-200 cursor-not-allowed'
-                          }`}
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                      );
-                    })()}
+                  <div className="text-sm font-bold text-rose-600 font-mono tabular-nums shrink-0">
+                    {formatCurrency(r.totalDebt, currency, lang)}
                   </div>
-                </div>
-              );
-            })}
-
-            {!searchQuery.trim() && filteredTransactions.length > 6 && (
-              <button
-                type="button"
-                onClick={() => onNavigateParties()}
-                className="w-full py-2.5 px-4 text-xs font-bold text-slate-600 bg-white hover:bg-slate-50 border border-slate-200 rounded-2xl transition-colors text-center shadow-2xs"
-              >
-                {isRtl
-                  ? `عرض جميع العمليات في سجل الحسابات (+${filteredTransactions.length - 6})`
-                  : `View all ledger entries (+${filteredTransactions.length - 6} more)`}
-              </button>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Column 2: Regional Receivables Distribution Widget (Takes 4-5 cols on lg) */}
-      <div id="regional-receivables-section" className="lg:col-span-5 xl:col-span-4 space-y-3">
-        <div className="flex items-center justify-between px-1">
-          <div className="flex items-center gap-1.5">
-            <MapPin className="w-4 h-4 text-cyan-600" />
-            <h3 className="text-sm font-bold text-slate-900">
-              {t.regionalReceivables}
-            </h3>
-          </div>
-          <button
-            onClick={() => onNavigateParties()}
-            className="text-xs text-cyan-600 hover:text-cyan-700 font-semibold"
-          >
-            {t.viewAll}
-          </button>
-        </div>
-
-        {regionalReceivables.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
-            {regionalReceivables.slice(0, 6).map((r) => (
-              <div
-                key={r.region}
-                onClick={() => onNavigateParties(r.region)}
-                className="bg-white hover:bg-slate-50 cursor-pointer p-3.5 rounded-2xl border border-slate-100 shadow-2xs transition-all group"
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-xs font-bold text-slate-800 truncate group-hover:text-cyan-700">
-                    {r.region}
-                  </span>
-                  <span className="text-[10px] font-semibold text-slate-400 font-mono">
-                    {r.count} {isRtl ? 'عملاء' : 'clients'}
-                  </span>
-                </div>
-                <div className="text-sm font-black text-rose-600 font-mono">
-                  {formatCurrency(r.totalDebt, currency, lang)}
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="p-6 bg-white rounded-2xl border border-slate-100 text-center text-slate-400 text-xs">
-            {isRtl ? 'لا توجد ديون مستحقة حسب الأحياء حالياً' : 'No outstanding regional debt'}
-          </div>
-        )}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="p-8 text-center text-slate-400 text-xs">
+              {isRtl ? 'لا توجد ديون مستحقة حسب الأحياء حالياً' : 'No outstanding regional debt'}
+            </div>
+          )}
+        </section>
       </div>
     </div>
-  </div>
-);
+  );
 };

@@ -22,13 +22,16 @@ import {
   Camera,
   RotateCcw,
 } from 'lucide-react';
-import { BusinessProfile, Language, LineItem, Party, Product, Transaction, TransactionType } from '../types';
+import { BusinessProfile, Language, LineItem, Party, Product, SettlementMode, Transaction, TransactionType } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, sanitizePhoneNumber } from '../utils/formatters';
 import { playSuccessChime, getAvatarColorClass } from '../utils/speechFeedback';
 
+const WALK_IN_PARTY_ID = '__WALK_IN__';
+
 interface InvoiceCreatorModalProps {
   type: TransactionType;
+  initialSettlementMode?: SettlementMode;
   parties: Party[];
   products: Product[];
   profile: BusinessProfile;
@@ -38,7 +41,11 @@ interface InvoiceCreatorModalProps {
   onClose: () => void;
   onSubmit: (txData: {
     partyId: string;
+    useWalkIn?: boolean;
+    walkInName?: string;
+    targetPartyType?: 'CUSTOMER' | 'DISTRIBUTOR';
     type: TransactionType;
+    settlementMode?: SettlementMode;
     items: LineItem[];
     subtotalBeforeTax?: number;
     discountAmount?: number;
@@ -51,7 +58,6 @@ interface InvoiceCreatorModalProps {
     paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'CHEQUE';
     customerPhone?: string;
     autoSendWhatsApp?: boolean;
-    sharePreference?: 'PREVIEW' | 'SEND_PDF' | 'SEND_TEXT' | 'SAVE_ONLY';
     dueDate?: string;
     supplierInvoiceAttachment?: string;
     quotationValidityDays?: number;
@@ -64,6 +70,7 @@ interface InvoiceCreatorModalProps {
 
 export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
   type,
+  initialSettlementMode,
   parties,
   products,
   profile,
@@ -80,25 +87,73 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
   const currency = profile.currency || 'SAR';
   const isRtl = lang === 'ar';
 
-  const [docMode, setDocMode] = useState<TransactionType>(
-    existingTransaction ? existingTransaction.type : type
-  );
-  const isSale = docMode === 'SALE_CREDIT' || docMode === 'QUOTATION' || docMode === 'RETURN_SALE';
-  const targetPartyType = isSale ? 'CUSTOMER' : 'DISTRIBUTOR';
+  const [docMode, setDocMode] = useState<TransactionType>(() => {
+    if (existingTransaction) {
+      if (existingTransaction.type === 'SALE_CASH') return 'SALE_CREDIT';
+      if (existingTransaction.type === 'SUPPLY_CASH') return 'SUPPLY_CREDIT';
+      return existingTransaction.type;
+    }
+    if (type === 'SALE_CASH') return 'SALE_CREDIT';
+    if (type === 'SUPPLY_CASH') return 'SUPPLY_CREDIT';
+    return type;
+  });
 
-  // Eligible parties by role
+  const isSale =
+    docMode === 'SALE_CREDIT' ||
+    docMode === 'SALE_CASH' ||
+    docMode === 'QUOTATION' ||
+    docMode === 'RETURN_SALE';
+  const targetPartyType: 'CUSTOMER' | 'DISTRIBUTOR' = isSale ? 'CUSTOMER' : 'DISTRIBUTOR';
+
+  // Determine initial settlement mode dynamically (CASH, PARTIAL, CREDIT)
+  const [settlementMode, setSettlementMode] = useState<SettlementMode>(() => {
+    if (existingTransaction) {
+      if (
+        existingTransaction.type === 'SALE_CASH' ||
+        existingTransaction.type === 'SUPPLY_CASH' ||
+        (existingTransaction.totalAmount > 0 &&
+          existingTransaction.paidAmount >= existingTransaction.totalAmount - 0.005)
+      ) {
+        return 'CASH';
+      }
+      if (existingTransaction.paidAmount > 0.005) return 'PARTIAL';
+      return 'CREDIT';
+    }
+    if (initialSettlementMode) return initialSettlementMode;
+    if (type === 'SALE_CASH' || type === 'SUPPLY_CASH') return 'CASH';
+    return 'CASH';
+  });
+
+  // Eligible named parties by role (exclude system walk-in from named list; walk-in has its own clean option)
   const eligibleParties = useMemo(() => {
-    return parties.filter((p) => p.type === targetPartyType);
+    return parties.filter((p) => p.type === targetPartyType && !p.isSystemWalkIn);
   }, [parties, targetPartyType]);
 
-  const [selectedPartyId, setSelectedPartyId] = useState<string>(
-    existingTransaction ? existingTransaction.partyId : (initialPartyId || (eligibleParties[0]?.id || ''))
-  );
+  const [selectedPartyId, setSelectedPartyId] = useState<string>(() => {
+    if (existingTransaction) {
+      const existingParty = parties.find((p) => p.id === existingTransaction.partyId);
+      if (existingParty?.isSystemWalkIn) return WALK_IN_PARTY_ID;
+      return existingTransaction.partyId;
+    }
+    if (initialPartyId) return initialPartyId;
+    // In Cash mode without a pre-selected party, default straight to Walk-in Cash for zero friction!
+    const startsCash =
+      initialSettlementMode === 'CASH' ||
+      type === 'SALE_CASH' ||
+      type === 'SUPPLY_CASH' ||
+      (!initialSettlementMode && !initialPartyId);
+    if (startsCash) return WALK_IN_PARTY_ID;
+    return eligibleParties[0]?.id || WALK_IN_PARTY_ID;
+  });
+
+  const isWalkInSelected = selectedPartyId === WALK_IN_PARTY_ID;
+  const [walkInName, setWalkInName] = useState<string>(() => existingTransaction?.walkInName || '');
 
   // Selected party object
   const selectedParty = useMemo(() => {
+    if (isWalkInSelected) return undefined;
     return parties.find((p) => p.id === selectedPartyId);
-  }, [parties, selectedPartyId]);
+  }, [parties, selectedPartyId, isWalkInSelected]);
 
   // Customer phone number state for direct WhatsApp dispatch
   const [customerPhone, setCustomerPhone] = useState<string>(() => {
@@ -109,11 +164,15 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
   useEffect(() => {
     if (selectedParty) {
       setCustomerPhone(selectedParty.phone || '');
+    } else if (isWalkInSelected && !existingTransaction) {
+      setCustomerPhone('');
     }
-  }, [selectedParty]);
+  }, [selectedParty, isWalkInSelected, existingTransaction]);
 
-  // Sharing choice upon confirmation: 'PREVIEW' (Default, lets user choose in viewer), 'SEND_PDF', 'SEND_TEXT', 'SAVE_ONLY'
-  const [sharePreference, setSharePreference] = useState<'PREVIEW' | 'SEND_PDF' | 'SEND_TEXT' | 'SAVE_ONLY'>('PREVIEW');
+  // Auto-send invoice via WhatsApp toggle (off by default for walk-in cash without phone or when editing)
+  const [autoSendWhatsApp, setAutoSendWhatsApp] = useState<boolean>(
+    !existingTransaction && Boolean(selectedParty?.phone)
+  );
 
   // Party search query & modal dropdown
   const [partySearchQuery, setPartySearchQuery] = useState('');
@@ -289,10 +348,25 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
     return Math.round((netBeforeTax + taxAmount) * 100) / 100;
   }, [netBeforeTax, taxAmount]);
 
+  // Keep paidNowInput automatically synced in CASH and CREDIT modes as items, discount, or VAT change
+  useEffect(() => {
+    if (docMode === 'QUOTATION') {
+      setPaidNowInput('0');
+      return;
+    }
+    if (settlementMode === 'CASH') {
+      setPaidNowInput(totalAmount > 0 ? totalAmount.toString() : '0');
+    } else if (settlementMode === 'CREDIT') {
+      setPaidNowInput('0');
+    }
+  }, [settlementMode, totalAmount, docMode]);
+
   const paidAmount = useMemo(() => {
+    if (docMode === 'QUOTATION') return 0;
+    if (settlementMode === 'CASH') return totalAmount;
     const p = parseFloat(paidNowInput);
     return isNaN(p) || p < 0 ? 0 : Math.round(p * 100) / 100;
-  }, [paidNowInput]);
+  }, [paidNowInput, settlementMode, totalAmount, docMode]);
 
   const remainingBalanceDelta = useMemo(() => {
     if (docMode === 'QUOTATION') return 0;
@@ -301,6 +375,38 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
     }
     return Math.max(0, Math.round((totalAmount - paidAmount) * 100) / 100);
   }, [totalAmount, paidAmount, docMode]);
+
+  // Switch settlement mode smoothly (and guide account choice if switching from walk-in to credit/partial)
+  const handleSelectSettlementMode = (mode: SettlementMode) => {
+    setSettlementMode(mode);
+    setValidationError('');
+    if (mode === 'CASH') {
+      setPaidNowInput(totalAmount > 0 ? totalAmount.toString() : '0');
+    } else if (mode === 'CREDIT') {
+      setPaidNowInput('0');
+      if (selectedPartyId === WALK_IN_PARTY_ID) {
+        if (eligibleParties.length > 0) {
+          setSelectedPartyId(eligibleParties[0].id);
+        } else {
+          setSelectedPartyId('');
+          setIsAddingCustomerInline(true);
+        }
+      }
+    } else if (mode === 'PARTIAL') {
+      const currentPaid = parseFloat(paidNowInput) || 0;
+      if (currentPaid <= 0 || currentPaid >= totalAmount) {
+        setPaidNowInput(totalAmount > 0 ? (Math.round((totalAmount / 2) * 100) / 100).toString() : '0');
+      }
+      if (selectedPartyId === WALK_IN_PARTY_ID) {
+        if (eligibleParties.length > 0) {
+          setSelectedPartyId(eligibleParties[0].id);
+        } else {
+          setSelectedPartyId('');
+          setIsAddingCustomerInline(true);
+        }
+      }
+    }
+  };
 
   // Rapid One-Tap Product Add or Increment
   const handleQuickAddProduct = (prod: Product, targetQty = 1) => {
@@ -428,14 +534,37 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
   };
 
   // Quick settlement helpers
-  const handleSetPaidZero = () => setPaidNowInput('0');
-  const handleSetPaidHalf = () => setPaidNowInput((totalAmount / 2).toFixed(2));
-  const handleSetPaidFull = () => setPaidNowInput(totalAmount.toString());
+  const handleSetPaidZero = () => handleSelectSettlementMode('CREDIT');
+  const handleSetPaidHalf = () => {
+    setSettlementMode('PARTIAL');
+    setPaidNowInput((Math.round((totalAmount / 2) * 100) / 100).toString());
+    if (selectedPartyId === WALK_IN_PARTY_ID && eligibleParties.length > 0) {
+      setSelectedPartyId(eligibleParties[0].id);
+    }
+  };
+  const handleSetPaidFull = () => handleSelectSettlementMode('CASH');
 
   const handleAddPaidIncrement = (inc: number) => {
     const current = parseFloat(paidNowInput) || 0;
-    const nextVal = Math.min(totalAmount, current + inc);
+    const nextVal = Math.min(totalAmount, Math.round((current + inc) * 100) / 100);
     setPaidNowInput(nextVal.toString());
+    if (nextVal >= totalAmount && totalAmount > 0) {
+      setSettlementMode('CASH');
+    } else if (nextVal > 0) {
+      setSettlementMode('PARTIAL');
+    }
+  };
+
+  const handleManualPaidChange = (raw: string) => {
+    setPaidNowInput(raw);
+    const val = parseFloat(raw);
+    if (isNaN(val) || val <= 0) {
+      setSettlementMode('CREDIT');
+    } else if (totalAmount > 0 && val >= totalAmount) {
+      setSettlementMode('CASH');
+    } else {
+      setSettlementMode('PARTIAL');
+    }
   };
 
   // Inline new customer submit handler
@@ -568,8 +697,18 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
     e.preventDefault();
     setValidationError('');
 
+    const isCreditOrPartial =
+      docMode !== 'QUOTATION' &&
+      (settlementMode === 'CREDIT' || settlementMode === 'PARTIAL' || remainingBalanceDelta > 0.005);
+
     if (!selectedPartyId) {
       setValidationError(isRtl ? 'يرجى اختيار العميل أو المورد' : 'Please select account');
+      return;
+    }
+
+    if (selectedPartyId === WALK_IN_PARTY_ID && isCreditOrPartial) {
+      setValidationError(t.creditRequiresNamedAccount);
+      setIsAddingCustomerInline(true);
       return;
     }
 
@@ -593,7 +732,7 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
       return;
     }
 
-    if (docMode !== 'QUOTATION' && paidAmount > totalAmount) {
+    if (paidAmount > totalAmount) {
       setValidationError(
         isRtl
           ? 'المبلغ المسدد نقدًا لا يمكن أن يتجاوز إجمالي الفاتورة'
@@ -615,6 +754,7 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
               unit: isRtl ? 'قطعة' : 'Piece',
               defaultSalePrice: isSale ? item.unitPrice : item.unitPrice * 1.2,
               defaultCostPrice: isSale ? item.unitPrice * 0.8 : item.unitPrice,
+              barcode: '',
             });
           }
         }
@@ -627,55 +767,54 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
       ? `${isRtl ? 'سبب الإرجاع: ' : 'Return Reason: '}${returnReason}${notes.trim() ? ` - ${notes.trim()}` : ''}`
       : notes.trim();
 
-    const finalPaidAmount = docMode === 'QUOTATION' ? 0 : paidAmount;
-    const finalBalanceDelta = docMode === 'QUOTATION' ? 0 : remainingBalanceDelta;
+    // Resolve dynamic transaction type based on payment terms
+    const resolvedSettlement: SettlementMode =
+      docMode === 'QUOTATION'
+        ? 'CREDIT'
+        : paidAmount >= totalAmount - 0.005
+        ? 'CASH'
+        : paidAmount > 0.005
+        ? 'PARTIAL'
+        : 'CREDIT';
 
-    if (existingTransaction && onUpdate) {
-      onUpdate(existingTransaction.id, {
-        partyId: selectedPartyId,
-        type: docMode,
-        items: validItems,
-        subtotalBeforeTax: netBeforeTax,
-        discountAmount,
-        taxRate,
-        taxAmount,
-        totalAmount,
-        paidAmount: finalPaidAmount,
-        remainingBalanceDelta: finalBalanceDelta,
-        notes: finalNotes,
-        paymentMethod: docMode === 'QUOTATION' ? undefined : paymentMethod,
-        customerPhone: customerPhone.trim(),
-        autoSendWhatsApp: sharePreference === 'SEND_TEXT',
-        sharePreference,
-        dueDate: dueDate || undefined,
-        supplierInvoiceAttachment: supplierInvoicePhoto || undefined,
-        quotationValidityDays: docMode === 'QUOTATION' ? (Number(quotationValidityDays) || 15) : undefined,
-        quotationTerms: docMode === 'QUOTATION' ? (quotationTerms.trim() || undefined) : undefined,
-      });
-      return;
+    let finalType: TransactionType = docMode;
+    if (docMode === 'SALE_CREDIT' || docMode === 'SALE_CASH') {
+      finalType = resolvedSettlement === 'CASH' ? 'SALE_CASH' : 'SALE_CREDIT';
+    } else if (docMode === 'SUPPLY_CREDIT' || docMode === 'SUPPLY_CASH') {
+      finalType = resolvedSettlement === 'CASH' ? 'SUPPLY_CASH' : 'SUPPLY_CREDIT';
     }
 
-    onSubmit({
+    const payload = {
       partyId: selectedPartyId,
-      type: docMode,
+      useWalkIn: selectedPartyId === WALK_IN_PARTY_ID,
+      walkInName: selectedPartyId === WALK_IN_PARTY_ID ? walkInName.trim() || undefined : undefined,
+      targetPartyType,
+      type: finalType,
+      settlementMode: resolvedSettlement,
       items: validItems,
       subtotalBeforeTax: netBeforeTax,
       discountAmount,
       taxRate,
       taxAmount,
       totalAmount,
-      paidAmount: finalPaidAmount,
-      remainingBalanceDelta: finalBalanceDelta,
+      paidAmount,
+      remainingBalanceDelta,
       notes: finalNotes,
-      paymentMethod: docMode === 'QUOTATION' ? undefined : paymentMethod,
+      paymentMethod,
       customerPhone: customerPhone.trim(),
-      autoSendWhatsApp: sharePreference === 'SEND_TEXT',
-      sharePreference,
-      dueDate: dueDate || undefined,
+      autoSendWhatsApp,
+      dueDate: remainingBalanceDelta > 0 && dueDate ? dueDate : undefined,
       supplierInvoiceAttachment: supplierInvoicePhoto || undefined,
       quotationValidityDays: docMode === 'QUOTATION' ? (Number(quotationValidityDays) || 15) : undefined,
       quotationTerms: docMode === 'QUOTATION' ? (quotationTerms.trim() || undefined) : undefined,
-    });
+    };
+
+    if (existingTransaction && onUpdate) {
+      onUpdate(existingTransaction.id, payload);
+      return;
+    }
+
+    onSubmit(payload);
   };
 
   return (
@@ -703,8 +842,14 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
           <div className="flex items-center gap-2.5">
             <div
               className={`w-9 h-9 rounded-2xl flex items-center justify-center shadow-2xs ${
-                isSale
+                docMode === 'QUOTATION'
+                  ? 'bg-indigo-50 text-indigo-600 border border-indigo-200/50'
+                  : docMode === 'RETURN_SALE'
                   ? 'bg-rose-50 text-rose-600 border border-rose-200/50'
+                  : settlementMode === 'CASH'
+                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/50'
+                  : isSale
+                  ? 'bg-cyan-50 text-cyan-700 border border-cyan-200/50'
                   : 'bg-amber-50 text-amber-600 border border-amber-200/50'
               }`}
             >
@@ -715,19 +860,27 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
                 {existingTransaction
                   ? `${t.editInvoiceTitle} #${existingTransaction.receiptNumber}`
                   : docMode === 'QUOTATION'
-                  ? (isRtl ? 'عرض سعر جديد (تقدير مالي)' : 'New Price Quotation')
+                  ? t.docModeQuotation
                   : docMode === 'RETURN_SALE'
-                  ? (isRtl ? 'إشعار دائن (مرتجع مبيعات)' : 'Credit Note (Return)')
-                  : (isSale ? t.creditSaleTitle : t.supplyIntakeTitle)}
+                  ? t.docModeReturn
+                  : isSale
+                  ? settlementMode === 'CASH'
+                    ? t.cashSaleTitle
+                    : settlementMode === 'PARTIAL'
+                    ? t.partialSaleTitle
+                    : t.creditSaleTitle
+                  : settlementMode === 'CASH'
+                  ? t.cashSupplyTitle
+                  : t.supplyIntakeTitle}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 {existingTransaction
-                  ? (isRtl ? 'تعديل أو حذف أو إضافة بنود وأصناف على الفاتورة' : 'Add, delete, or modify invoice line items')
-                  : docMode === 'QUOTATION'
-                  ? (isRtl ? 'إعداد عرض أسعار رسمي للعميل بدون تأثير على رصيد الذمم' : 'Official price estimate with zero ledger debt impact')
-                  : docMode === 'RETURN_SALE'
-                  ? (isRtl ? 'إشعار دائن لخصم بضاعة مرتجعة من رصيد العميل' : 'Issue credit note to deduct returned goods from balance')
-                  : (isRtl ? 'تسجيل فوري مع إرسال تلقائي للواتساب وحفظ الرقم' : 'Instant invoice entry & auto WhatsApp')}
+                  ? (isRtl ? 'تعديل البنود أو طريقة السداد على الفاتورة' : 'Modify line items or payment terms')
+                  : settlementMode === 'CASH'
+                  ? (isRtl ? 'دفع فوري كامل (نقدي أو تحويل) بدون تسجيل مديونية' : 'Immediate full payment (cash/transfer) with zero balance due')
+                  : settlementMode === 'PARTIAL'
+                  ? (isRtl ? 'دفعة مقدمة فورية وترحيل المتبقي لحساب العميل/المورد' : 'Upfront partial payment with remainder posted to account')
+                  : (isRtl ? 'تسجيل الفاتورة بالآجل على رصيد الحساب في الدفتر' : 'Post invoice balance directly to account ledger')}
               </p>
             </div>
           </div>
@@ -828,6 +981,62 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
             </div>
           )}
 
+          {/* Dynamic Settlement Terms Selector (Cash / Partial / On Credit) */}
+          {docMode !== 'QUOTATION' && (
+            <div id="settlement-mode-selector" className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">
+                  {t.settlementModeLabel}
+                </span>
+                <span className="text-[11px] font-medium text-slate-500">
+                  {settlementMode === 'CASH'
+                    ? (isRtl ? 'مسدد بالكامل' : 'Paid in full')
+                    : settlementMode === 'PARTIAL'
+                    ? (isRtl ? 'دفعة أولى + آجل' : 'Upfront + credit')
+                    : (isRtl ? 'على الحساب' : 'Billed to account')}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-2xl border border-slate-200 text-xs">
+                <button
+                  type="button"
+                  id="btn-settlement-cash"
+                  onClick={() => handleSelectSettlementMode('CASH')}
+                  className={`py-2 px-2 rounded-xl font-bold transition-all text-center min-h-[40px] whitespace-nowrap cursor-pointer ${
+                    settlementMode === 'CASH'
+                      ? 'bg-emerald-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t.settlementCash}
+                </button>
+                <button
+                  type="button"
+                  id="btn-settlement-partial"
+                  onClick={() => handleSelectSettlementMode('PARTIAL')}
+                  className={`py-2 px-2 rounded-xl font-bold transition-all text-center min-h-[40px] whitespace-nowrap cursor-pointer ${
+                    settlementMode === 'PARTIAL'
+                      ? 'bg-cyan-700 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t.settlementPartial}
+                </button>
+                <button
+                  type="button"
+                  id="btn-settlement-credit"
+                  onClick={() => handleSelectSettlementMode('CREDIT')}
+                  className={`py-2 px-2 rounded-xl font-bold transition-all text-center min-h-[40px] whitespace-nowrap cursor-pointer ${
+                    settlementMode === 'CREDIT'
+                      ? 'bg-rose-600 text-white shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t.settlementCredit}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Tax / Standard Invoice Selector */}
           <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-2xl border border-slate-200 text-xs">
             <button
@@ -839,34 +1048,18 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>
-                {docMode === 'QUOTATION'
-                  ? (isRtl ? 'عرض سعر بدون ضريبة (0%)' : 'Quotation (0% VAT)')
-                  : docMode === 'RETURN_SALE'
-                  ? (isRtl ? 'مرتجع عادي (بدون ضريبة)' : 'Standard Return (0% VAT)')
-                  : (isRtl ? 'فاتورة عادية (0% بدون ضريبة)' : 'Standard (0% VAT)')}
-              </span>
+              <span>{isRtl ? 'فاتورة عادية (0% بدون ضريبة)' : 'Standard (0% VAT)'}</span>
             </button>
             <button
               type="button"
               onClick={() => setApplyVat(true)}
               className={`py-2 px-3 rounded-xl font-bold transition-all flex items-center justify-center gap-1.5 min-h-[40px] ${
                 applyVat
-                  ? docMode === 'QUOTATION'
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : docMode === 'RETURN_SALE'
-                    ? 'bg-rose-600 text-white shadow-sm'
-                    : 'bg-cyan-600 text-white shadow-sm'
+                  ? 'bg-cyan-600 text-white shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <span>
-                {docMode === 'QUOTATION'
-                  ? (isRtl ? 'عرض سعر شامل الضريبة (15% VAT)' : 'Quotation (15% VAT)')
-                  : docMode === 'RETURN_SALE'
-                  ? (isRtl ? 'إشعار دائن ضريبي (15% VAT)' : 'Tax Credit Note (15% VAT)')
-                  : (isRtl ? 'فاتورة ضريبية (15% VAT)' : 'Tax Invoice (15% VAT)')}
-              </span>
+              <span>{isRtl ? 'فاتورة ضريبية (15% VAT)' : 'Tax Invoice (15% VAT)'}</span>
             </button>
           </div>
 
@@ -982,7 +1175,7 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
             )}
 
             <div className="flex items-center gap-2">
-              {selectedParty && (
+              {selectedParty ? (
                 <div
                   className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-sm shrink-0 shadow-2xs ${getAvatarColorClass(
                     selectedParty.name
@@ -990,25 +1183,40 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
                 >
                   {selectedParty.name.charAt(0)}
                 </div>
-              )}
+              ) : isWalkInSelected ? (
+                <div className="w-10 h-10 rounded-2xl flex items-center justify-center bg-emerald-100 text-emerald-800 shrink-0">
+                  <Coins className="w-5 h-5" />
+                </div>
+              ) : null}
               <div className="relative flex-1">
                 <select
                   id="select-invoice-party"
                   value={selectedPartyId}
                   onChange={(e) => {
-                    setSelectedPartyId(e.target.value);
-                    const party = parties.find((p) => p.id === e.target.value);
-                    if (party) {
-                      setCustomerPhone(party.phone || '');
+                    const nextId = e.target.value;
+                    setSelectedPartyId(nextId);
+                    if (nextId === WALK_IN_PARTY_ID) {
+                      setCustomerPhone('');
+                      setAutoSendWhatsApp(false);
+                    } else {
+                      const party = parties.find((p) => p.id === nextId);
+                      if (party) {
+                        setCustomerPhone(party.phone || '');
+                      }
                     }
                     setValidationError('');
                   }}
                   required
                   className="w-full bg-white text-slate-900 text-xs font-bold rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/15 shadow-2xs min-h-[44px]"
                 >
-                  {filteredParties.length === 0 ? (
+                  {(settlementMode === 'CASH' || docMode === 'QUOTATION') && (
+                    <option value={WALK_IN_PARTY_ID}>
+                      {isSale ? t.walkInCashCustomer : t.walkInCashSupplier}
+                    </option>
+                  )}
+                  {filteredParties.length === 0 && settlementMode !== 'CASH' && docMode !== 'QUOTATION' ? (
                     <option value="">
-                      {isRtl ? 'لا يوجد حسابات مطابقة' : 'No matching accounts'}
+                      {isRtl ? 'لا يوجد حسابات مسجلة — أضف حساباً جديداً أعلاه' : 'No accounts yet — add one above'}
                     </option>
                   ) : (
                     filteredParties.map((p) => (
@@ -1020,6 +1228,19 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
                 </select>
               </div>
             </div>
+
+            {/* Optional receipt name when using Walk-in Cash */}
+            {isWalkInSelected && (
+              <div>
+                <input
+                  type="text"
+                  value={walkInName}
+                  onChange={(e) => setWalkInName(e.target.value)}
+                  placeholder={t.walkInNameOptional}
+                  className="w-full bg-white text-slate-900 placeholder-slate-400 text-xs font-semibold rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-emerald-500 min-h-[40px]"
+                />
+              </div>
+            )}
 
             {/* Seamless Phone Number Input (NO COUNTRY CODE REQUIRED) */}
             <div className="pt-2 border-t border-slate-200/60 space-y-1.5">
@@ -1046,124 +1267,23 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
                 />
               </div>
 
-              {/* Sharing Action Selector (Lets user choose preview, PDF, text, or save only) */}
-              <div className="pt-2 border-t border-slate-200/80 space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-1">
-                  <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                    <span>📤</span>
-                    <span>{isRtl ? 'طريقة المشاركة عند الحفظ والتأكيد:' : 'Sharing Action on Save:'}</span>
+              {/* Automatic WhatsApp Direct Send Toggle */}
+              <label className="flex items-start gap-2 pt-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={autoSendWhatsApp}
+                  onChange={(e) => setAutoSendWhatsApp(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 rounded text-cyan-600 focus:ring-cyan-500 border-slate-300"
+                />
+                <div className="text-xs">
+                  <span className="font-bold text-slate-800 block">
+                    {t.autoSendWhatsApp}
                   </span>
-                  <span className="text-[10px] text-slate-500 font-medium">
-                    {isRtl ? '(اختر الإجراء المفضل لك - افتراضياً لا يتم إرسال أي نص تلقائي)' : '(Choose action - no text is sent automatically)'}
+                  <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
+                    {t.autoSendWhatsAppDesc}
                   </span>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {/* Option 1: Preview Document & Choose Sharing in Viewer (Recommended, Default) */}
-                  <button
-                    type="button"
-                    onClick={() => setSharePreference('PREVIEW')}
-                    className={`p-2.5 rounded-xl border text-start transition-all flex items-start gap-2 ${
-                      sharePreference === 'PREVIEW'
-                        ? 'bg-cyan-50/90 border-cyan-500 ring-2 ring-cyan-500/20 shadow-2xs'
-                        : 'bg-white hover:bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className={`w-4 h-4 rounded-full border mt-0.5 shrink-0 flex items-center justify-center ${
-                      sharePreference === 'PREVIEW' ? 'border-cyan-600 bg-cyan-600' : 'border-slate-300'
-                    }`}>
-                      {sharePreference === 'PREVIEW' && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-xs font-bold text-slate-800 block flex items-center gap-1">
-                        <span>👁️</span>
-                        <span>{isRtl ? 'معاينة المستند أولاً (الموصى به)' : 'Preview Document (Recommended)'}</span>
-                      </span>
-                      <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
-                        {isRtl ? 'فتح الوثيقة للاطلاع وتحديد إرسال PDF أو نص أو تحميلها' : 'View rendered document, then choose PDF, text, or download'}
-                      </span>
-                    </div>
-                  </button>
-
-                  {/* Option 2: Send PDF File directly via WhatsApp */}
-                  <button
-                    type="button"
-                    onClick={() => setSharePreference('SEND_PDF')}
-                    className={`p-2.5 rounded-xl border text-start transition-all flex items-start gap-2 ${
-                      sharePreference === 'SEND_PDF'
-                        ? 'bg-emerald-50/90 border-emerald-500 ring-2 ring-emerald-500/20 shadow-2xs'
-                        : 'bg-white hover:bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className={`w-4 h-4 rounded-full border mt-0.5 shrink-0 flex items-center justify-center ${
-                      sharePreference === 'SEND_PDF' ? 'border-emerald-600 bg-emerald-600' : 'border-slate-300'
-                    }`}>
-                      {sharePreference === 'SEND_PDF' && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-xs font-bold text-slate-800 block flex items-center gap-1">
-                        <span>📄</span>
-                        <span>{isRtl ? 'إرسال مستند PDF عبر واتساب' : 'Send PDF File via WhatsApp'}</span>
-                      </span>
-                      <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
-                        {isRtl ? 'تجهيز ملف PDF الرسمي وتوجيهه لواتساب فور الحفظ' : 'Directly dispatch official PDF file via WhatsApp on save'}
-                      </span>
-                    </div>
-                  </button>
-
-                  {/* Option 3: Send Text Summary via WhatsApp */}
-                  <button
-                    type="button"
-                    onClick={() => setSharePreference('SEND_TEXT')}
-                    className={`p-2.5 rounded-xl border text-start transition-all flex items-start gap-2 ${
-                      sharePreference === 'SEND_TEXT'
-                        ? 'bg-teal-50/90 border-teal-500 ring-2 ring-teal-500/20 shadow-2xs'
-                        : 'bg-white hover:bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className={`w-4 h-4 rounded-full border mt-0.5 shrink-0 flex items-center justify-center ${
-                      sharePreference === 'SEND_TEXT' ? 'border-teal-600 bg-teal-600' : 'border-slate-300'
-                    }`}>
-                      {sharePreference === 'SEND_TEXT' && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-xs font-bold text-slate-800 block flex items-center gap-1">
-                        <span>💬</span>
-                        <span>{isRtl ? 'إرسال ملخص نصي عبر واتساب' : 'Send Text Summary via WhatsApp'}</span>
-                      </span>
-                      <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
-                        {isRtl ? 'فتح محادثة واتساب بنص وبنود المعاملة فقط' : 'Open WhatsApp chat with formatted text summary'}
-                      </span>
-                    </div>
-                  </button>
-
-                  {/* Option 4: Save Only without sending */}
-                  <button
-                    type="button"
-                    onClick={() => setSharePreference('SAVE_ONLY')}
-                    className={`p-2.5 rounded-xl border text-start transition-all flex items-start gap-2 ${
-                      sharePreference === 'SAVE_ONLY'
-                        ? 'bg-slate-100 border-slate-500 ring-2 ring-slate-500/20 shadow-2xs'
-                        : 'bg-white hover:bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className={`w-4 h-4 rounded-full border mt-0.5 shrink-0 flex items-center justify-center ${
-                      sharePreference === 'SAVE_ONLY' ? 'border-slate-600 bg-slate-600' : 'border-slate-300'
-                    }`}>
-                      {sharePreference === 'SAVE_ONLY' && <div className="w-1.5 h-1.5 rounded-full bg-white" />}
-                    </div>
-                    <div className="min-w-0">
-                      <span className="text-xs font-bold text-slate-800 block flex items-center gap-1">
-                        <span>💾</span>
-                        <span>{isRtl ? 'حفظ فقط (بدون إرسال)' : 'Save Only (No Message)'}</span>
-                      </span>
-                      <span className="text-[10px] text-slate-500 leading-tight block mt-0.5">
-                        {isRtl ? 'تسجيل العملية بالدفتر بدون فتح واتساب' : 'Record in ledger without opening WhatsApp'}
-                      </span>
-                    </div>
-                  </button>
-                </div>
-              </div>
+              </label>
             </div>
 
             {/* Quotation Terms & Duration Configurator */}
@@ -1220,11 +1340,10 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
               </div>
             )}
 
-            {/* Payment Due Date for Credit Sales */}
-            {docMode === 'SALE_CREDIT' && (
+            {/* Payment Due Date for Credit / Partial Sales */}
+            {(docMode === 'SALE_CREDIT' || docMode === 'SALE_CASH') && settlementMode !== 'CASH' && (
               <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between gap-2">
                 <label className="text-[11px] font-bold text-slate-700 flex items-center gap-1.5 shrink-0">
-                  <span>📅</span>
                   <span>{t.dueDate}</span>
                 </label>
                 <input
@@ -1919,172 +2038,71 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
             {/* Row 5: Final Grand Total */}
             <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-200">
               <span className="font-black text-slate-900 text-sm">
-                {docMode === 'QUOTATION'
-                  ? (isRtl ? 'إجمالي عرض السعر التقديري:' : 'Quotation Total Estimate:')
-                  : (isRtl ? 'الإجمالي الصافي النهائي:' : 'Final Grand Total:')}
+                {isRtl ? 'الإجمالي الصافي النهائي:' : 'Final Grand Total:'}
               </span>
-              <span className={`text-base font-black font-mono ${docMode === 'QUOTATION' ? 'text-indigo-700' : 'text-cyan-800'}`}>
+              <span className="text-base font-black font-mono text-cyan-800">
                 {formatCurrency(totalAmount, currency, lang)}
               </span>
             </div>
 
-            {docMode === 'QUOTATION' ? (
-              /* Quotation-Specific Section: Validity, Terms & Zero-Debt Guarantee */
-              <div className="space-y-3 pt-1">
-                {/* Quotation Validity Period */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                      <span>⏱️</span>
-                      <span>{isRtl ? 'مدة سريان وصلاحية العرض (أيام):' : 'Quotation Validity (Days):'}</span>
-                    </label>
-                    <span className="text-xs font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-lg border border-indigo-200">
-                      {quotationValidityDays} {isRtl ? 'يوم' : 'days'}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number"
-                      min="1"
-                      max="365"
-                      value={quotationValidityDays}
-                      onChange={(e) => setQuotationValidityDays(Math.max(1, parseInt(e.target.value) || 1))}
-                      className="w-24 bg-white text-slate-900 font-mono text-xs font-bold rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-indigo-500 shadow-2xs text-center min-h-[40px]"
-                    />
-                    {/* Quick Preset Days */}
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      {[7, 15, 30, 45, 60].map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          onClick={() => setQuotationValidityDays(d)}
-                          className={`min-h-[38px] px-2.5 py-1 rounded-xl text-xs font-mono font-bold border transition-colors ${
-                            quotationValidityDays === d
-                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs'
-                              : 'bg-white hover:bg-indigo-50 text-slate-700 border-slate-200 shadow-2xs'
-                          }`}
-                        >
-                          {d} {isRtl ? 'ي' : 'd'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Quotation Terms & Conditions */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
-                    <span>📜</span>
-                    <span>{isRtl ? 'الشروط والأحكام الخاصة بعرض السعر (اختياري):' : 'Quotation Terms & Conditions:'}</span>
+            {/* Paid Now Input (hidden for quotations) */}
+            {docMode !== 'QUOTATION' && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-bold text-slate-700">
+                    {t.paidNow}
                   </label>
-                  <input
-                    type="text"
-                    value={quotationTerms}
-                    onChange={(e) => setQuotationTerms(e.target.value)}
-                    placeholder={isRtl ? 'مثال: الأسعار سارية حتى انتهاء المدة، والتسليم خلال 3 أيام' : 'e.g. Valid until expiry date, delivery in 3 days'}
-                    className="w-full bg-white text-slate-800 placeholder-slate-400 text-xs rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-indigo-500 shadow-2xs min-h-[40px]"
-                  />
-                  {/* Preset Quick Suggestion Chips for Terms */}
-                  <div className="flex items-center gap-1.5 pt-1 flex-wrap">
-                    {[
-                      isRtl ? 'الأسعار سارية حتى انتهاء المدة' : 'Prices valid until expiry',
-                      isRtl ? 'التسليم خلال 3 أيام من تاريخ التعميد' : 'Delivery within 3 days',
-                      isRtl ? 'شامل أجور الشحن والتوصيل' : 'Includes delivery fees',
-                    ].map((termSnippet) => (
-                      <button
-                        key={termSnippet}
-                        type="button"
-                        onClick={() => {
-                          setQuotationTerms((prev) => prev ? `${prev} - ${termSnippet}` : termSnippet);
-                        }}
-                        className="text-[10px] px-2 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 transition-colors font-medium"
-                      >
-                        +{termSnippet}
-                      </button>
-                    ))}
+                  {/* Fast Settlement Chips */}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleSetPaidFull}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center ${
+                        settlementMode === 'CASH'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-300 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {t.payInFull}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSetPaidHalf}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center font-mono ${
+                        settlementMode === 'PARTIAL'
+                          ? 'bg-cyan-50 text-cyan-800 border-cyan-300 shadow-2xs'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      50%
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSetPaidZero}
+                      className={`min-h-[36px] px-2.5 py-1 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center ${
+                        settlementMode === 'CREDIT'
+                          ? 'bg-rose-50 text-rose-700 border-rose-300 shadow-2xs'
+                          : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {t.payZero}
+                    </button>
                   </div>
                 </div>
 
-                {/* Quotation Zero Debt Guarantee Card */}
-                <div className="p-3 bg-indigo-50/90 rounded-2xl border border-indigo-200 text-indigo-950 text-xs space-y-1 shadow-2xs">
-                  <div className="flex items-center gap-2 font-bold text-indigo-900">
-                    <span className="text-base">📋</span>
-                    <span>{isRtl ? 'عرض سعر تقديري - لا يسجل أي مديونية' : 'Price Quotation - Zero Balance Impact'}</span>
-                  </div>
-                  <p className="text-[11px] text-indigo-800/90 leading-relaxed">
-                    {isRtl
-                      ? 'هذا المستند لا يُعد فاتورة ضريبية، ولا يترتب عليه أي ذمة مالية أو تعديل على رصيد العميل في الدفتر حتى يتم تعميده وتحويله لاحقاً إلى فاتورة مبيعات بنقرة واحدة.'
-                      : 'This document is a price estimate only. No debt will be added to the customer balance until approved and converted to an invoice.'}
-                  </p>
-                </div>
+                <input
+                  id="input-invoice-paid-amount"
+                  type="number"
+                  min="0"
+                  max={totalAmount}
+                  step="any"
+                  value={paidNowInput}
+                  onChange={(e) => handleManualPaidChange(e.target.value)}
+                  className="w-full bg-white text-slate-900 font-mono tabular-nums text-sm font-bold rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 text-end shadow-2xs min-h-[44px]"
+                />
 
-                {/* Notes */}
-                <div>
-                  <input
-                    type="text"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder={isRtl ? 'ملاحظات إضافية على عرض السعر...' : 'Quotation additional notes...'}
-                    className="w-full bg-white text-slate-800 placeholder-slate-400 text-xs rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-indigo-500 shadow-2xs min-h-[40px]"
-                  />
-                </div>
-              </div>
-            ) : (
-              /* Standard Invoice / Return / Supply Payment Section */
-              <>
-                {/* Paid Now Input */}
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-700">
-                      {t.paidNow}
-                    </label>
-                    {/* Fast Settlement Chips */}
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleSetPaidZero}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center ${
-                          paidAmount === 0
-                            ? 'bg-rose-50 text-rose-700 border-rose-300 shadow-2xs'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {t.payZero}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSetPaidHalf}
-                        className="min-h-[36px] px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs border border-slate-200 flex items-center justify-center font-mono"
-                      >
-                        50%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleSetPaidFull}
-                        className={`min-h-[36px] px-2.5 py-1 rounded-xl font-bold text-xs border transition-colors flex items-center justify-center ${
-                          paidAmount === totalAmount && totalAmount > 0
-                            ? 'bg-green-50 text-green-700 border-green-300 shadow-2xs'
-                            : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
-                        }`}
-                      >
-                        {t.payInFull}
-                      </button>
-                    </div>
-                  </div>
-
-                  <input
-                    id="input-invoice-paid-amount"
-                    type="number"
-                    min="0"
-                    max={totalAmount}
-                    step="any"
-                    value={paidNowInput}
-                    onChange={(e) => setPaidNowInput(e.target.value)}
-                    className="w-full bg-white text-slate-900 font-mono text-sm font-bold rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 text-end shadow-2xs min-h-[44px]"
-                  />
-
-                  {/* Quick POS Increment Buttons */}
+                {/* Quick POS Increment Buttons */}
+                {settlementMode !== 'CASH' && (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {[10, 50, 100, 500].map((inc) => (
                       <button
@@ -2097,95 +2115,103 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
                       </button>
                     ))}
                   </div>
-                </div>
-
-                {/* Remaining Debt Highlight Notice */}
-                <div
-                  className={`p-3 rounded-xl border flex items-center justify-between shadow-2xs transition-colors ${
-                    remainingBalanceDelta > 0
-                      ? 'bg-rose-50/70 border-rose-200 text-rose-900'
-                      : 'bg-green-50/70 border-green-200 text-green-900'
-                  }`}
-                >
-                  <div>
-                    <span className="text-xs font-bold block">
-                      {remainingBalanceDelta > 0 ? t.remainingDebtDelta : isRtl ? 'مسدد بالكامل' : 'Fully Paid'}
-                    </span>
-                    <span className="text-[11px] opacity-80">
-                      {remainingBalanceDelta > 0
-                        ? isSale
-                          ? isRtl
-                            ? 'يُضاف كدين على العميل في الدفتر'
-                            : 'Will be posted as customer debt'
-                          : isRtl
-                          ? 'يُضاف كالتزام للمورد في الدفتر'
-                          : 'Will be posted as supplier payable'
-                        : isRtl
-                        ? 'لا يترتب أي دين على هذه الفاتورة'
-                        : 'No debt will be posted'}
-                    </span>
-                  </div>
-                  <div className="text-base font-black font-mono">
-                    {remainingBalanceDelta > 0 ? `+${formatCurrency(remainingBalanceDelta, currency, lang)}` : `0.00 ${currency}`}
-                  </div>
-                </div>
-
-                {/* Payment Method */}
-                {paidAmount > 0 && (
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-500 mb-1">
-                      {t.paymentMethod}
-                    </label>
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('CASH')}
-                        className={`py-2 rounded-xl text-xs font-bold border transition-all min-h-[40px] ${
-                          paymentMethod === 'CASH'
-                            ? 'bg-green-600 text-white border-green-600 shadow-2xs'
-                            : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
-                        }`}
-                      >
-                        {t.cash}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('BANK_TRANSFER')}
-                        className={`py-2 rounded-xl text-xs font-bold border transition-all min-h-[40px] ${
-                          paymentMethod === 'BANK_TRANSFER'
-                            ? 'bg-cyan-600 text-white border-cyan-600 shadow-2xs'
-                            : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
-                        }`}
-                      >
-                        {t.bankTransfer}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPaymentMethod('CHEQUE')}
-                        className={`py-2 rounded-xl text-xs font-bold border transition-all min-h-[40px] ${
-                          paymentMethod === 'CHEQUE'
-                            ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
-                            : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
-                        }`}
-                      >
-                        {t.cheque}
-                      </button>
-                    </div>
-                  </div>
                 )}
-
-                {/* Notes */}
-                <div>
-                  <input
-                    type="text"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    placeholder={t.notesPlaceholder}
-                    className="w-full bg-white text-slate-800 placeholder-slate-400 text-xs rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-cyan-500 shadow-2xs min-h-[40px]"
-                  />
-                </div>
-              </>
+              </div>
             )}
+
+            {/* Remaining Debt / Cash Settled Highlight Notice */}
+            {docMode !== 'QUOTATION' && (
+              <div
+                className={`p-3 rounded-xl border flex items-center justify-between shadow-2xs transition-colors ${
+                  remainingBalanceDelta > 0
+                    ? 'bg-rose-50/70 border-rose-200 text-rose-900'
+                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <div>
+                  <span className="text-xs font-bold block">
+                    {remainingBalanceDelta > 0
+                      ? t.remainingDebtDelta
+                      : isRtl
+                      ? 'مسدد بالكامل (فاتورة نقدية)'
+                      : 'Paid in Full (Cash Sale)'}
+                  </span>
+                  <span className="text-[11px] opacity-80">
+                    {remainingBalanceDelta > 0
+                      ? isSale
+                        ? isRtl
+                          ? 'يُضاف كدين على العميل في الدفتر'
+                          : 'Will be posted as customer debt'
+                        : isRtl
+                        ? 'يُضاف كالتزام للمورد في الدفتر'
+                        : 'Will be posted as supplier payable'
+                      : isRtl
+                      ? 'يُسجل في صندوق المبيعات اليومية بدون أي دين'
+                      : 'Recorded in daily cash register with zero balance due'}
+                  </span>
+                </div>
+                <div className="text-base font-black font-mono tabular-nums">
+                  {remainingBalanceDelta > 0
+                    ? `+${formatCurrency(remainingBalanceDelta, currency, lang)}`
+                    : formatCurrency(0, currency, lang)}
+                </div>
+              </div>
+            )}
+
+            {/* Payment Method (always visible in Cash mode or whenever Paid Now > 0) */}
+            {docMode !== 'QUOTATION' && (settlementMode === 'CASH' || paidAmount > 0) && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 mb-1">
+                  {t.paymentMethod}
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('CASH')}
+                    className={`py-2 rounded-xl text-xs font-bold border transition-all min-h-[40px] ${
+                      paymentMethod === 'CASH'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.cash}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('BANK_TRANSFER')}
+                    className={`py-2 rounded-xl text-xs font-bold border transition-all min-h-[40px] ${
+                      paymentMethod === 'BANK_TRANSFER'
+                        ? 'bg-cyan-600 text-white border-cyan-600 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.bankTransfer}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('CHEQUE')}
+                    className={`py-2 rounded-xl text-xs font-bold border transition-all min-h-[40px] ${
+                      paymentMethod === 'CHEQUE'
+                        ? 'bg-purple-600 text-white border-purple-600 shadow-2xs'
+                        : 'bg-white text-slate-600 border-slate-200 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.cheque}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Notes */}
+            <div>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder={t.notesPlaceholder}
+                className="w-full bg-white text-slate-800 placeholder-slate-400 text-xs rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-cyan-500 shadow-2xs min-h-[40px]"
+              />
+            </div>
           </div>
 
           {/* Sticky Action Buttons */}
@@ -2200,24 +2226,10 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
             <button
               id="btn-confirm-save-invoice"
               type="submit"
-              className={`flex-2 py-3 rounded-2xl text-white font-black text-xs shadow-md transition-all active:scale-98 min-h-[48px] flex items-center justify-center gap-2 ${
-                docMode === 'QUOTATION'
-                  ? 'bg-indigo-600 hover:bg-indigo-700 shadow-indigo-950/20'
-                  : docMode === 'RETURN_SALE'
-                  ? 'bg-rose-600 hover:bg-rose-700 shadow-rose-950/20'
-                  : 'bg-cyan-600 hover:bg-cyan-700 shadow-cyan-950/20'
-              }`}
+              className="flex-2 py-3 rounded-2xl bg-cyan-600 hover:bg-cyan-700 text-white font-black text-xs shadow-md shadow-cyan-950/20 transition-all active:scale-98 min-h-[48px] flex items-center justify-center gap-2"
             >
-              <span>
-                {existingTransaction
-                  ? t.saveInvoiceModifications
-                  : docMode === 'QUOTATION'
-                  ? (isRtl ? 'حفظ وإصدار عرض السعر' : 'Save & Issue Quotation')
-                  : docMode === 'RETURN_SALE'
-                  ? (isRtl ? 'حفظ وترحيل الإشعار الدائن' : 'Post Credit Note')
-                  : t.saveTransaction}
-              </span>
-              <span className="font-mono bg-black/20 px-2 py-0.5 rounded-lg text-[11px]">
+              <span>{existingTransaction ? t.saveInvoiceModifications : t.saveTransaction}</span>
+              <span className="font-mono bg-cyan-700/80 px-2 py-0.5 rounded-lg text-[11px]">
                 {formatCurrency(totalAmount, currency, lang)}
               </span>
             </button>

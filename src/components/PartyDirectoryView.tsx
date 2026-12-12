@@ -9,20 +9,17 @@ import {
   ArrowUpRight,
   MessageSquare,
   AlertCircle,
-  CheckCircle2,
-  Filter,
-  Plus,
+  SlidersHorizontal,
   Trash2,
   Edit2,
   X,
   Contact,
-  ArrowUpDown,
   RotateCcw,
 } from 'lucide-react';
 import { BusinessProfile, Language, Party, PartyType } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, sanitizePhoneNumber, buildWhatsAppMessage, openExternalUrl } from '../utils/formatters';
-import { playSuccessChime, getAvatarColorClass } from '../utils/speechFeedback';
+import { getAvatarColorClass } from '../utils/speechFeedback';
 
 interface PartyDirectoryViewProps {
   parties: Party[];
@@ -44,7 +41,6 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
   initialRegion,
   onSelectPartyLedger,
   onOpenReceivePaymentForParty,
-  onOpenNewSaleForParty,
   onAddParty,
   onUpdateParty,
   onDeleteParty,
@@ -60,6 +56,8 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
     typeof initialRegion === 'string' && initialRegion.trim() ? initialRegion.trim() : 'all'
   );
   const [sortBy, setSortBy] = useState<'highestDebt' | 'lowestDebt' | 'name' | 'recent'>('highestDebt');
+  const [showFiltersPanel, setShowFiltersPanel] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     const clean = typeof initialRegion === 'string' && initialRegion.trim() ? initialRegion.trim() : 'all';
@@ -81,7 +79,6 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
     ? ['حي الياسمين', 'حي النرجس', 'حي الصحافة', 'حي الملقا', 'حي العقيق', 'حي العليا', 'حي اليرموك', 'حي الروضة']
     : ['Al-Yasmin', 'Al-Narjis', 'Al-Sahafa', 'Al-Malqa', 'Al-Aqiq', 'Al-Olaya', 'Al-Yarmouk', 'Al-Rawdah'];
 
-  // Dynamically extract distinct regions/neighborhoods from existing parties
   const availableRegions = useMemo(() => {
     const regionSet = new Set<string>();
     parties
@@ -92,27 +89,12 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
           regionSet.add(reg);
         } else if (p.address && p.address.trim()) {
           const match = p.address.match(/(?:حي\s+[^\s,]+)|(?:[^\s,]+\s+District)/i);
-          if (match) {
-            regionSet.add(match[0].trim());
-          } else {
-            regionSet.add(p.address.trim());
-          }
+          regionSet.add(match ? match[0].trim() : p.address.trim());
         }
       });
     return Array.from(regionSet).sort((a, b) => a.localeCompare(b, isRtl ? 'ar' : 'en'));
   }, [parties, activeSegment, isRtl]);
 
-  const getRegionPartyCount = (reg: string) => {
-    return parties.filter((p) => {
-      if (p.type !== activeSegment) return false;
-      const r = (p.region || '').toLowerCase();
-      const a = (p.address || '').toLowerCase();
-      const target = reg.toLowerCase();
-      return r === target || a.includes(target);
-    }).length;
-  };
-
-  // Open add modal
   const handleOpenAdd = () => {
     setEditingParty(null);
     setFormName('');
@@ -125,7 +107,6 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
     setIsAddModalOpen(true);
   };
 
-  // Open edit modal
   const handleOpenEdit = (party: Party, e: React.MouseEvent) => {
     e.stopPropagation();
     setEditingParty(party);
@@ -144,32 +125,24 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
     if (!formName.trim()) return;
 
     const opening = parseFloat(formOpeningBalance) || 0;
+    const payload = {
+      name: formName.trim(),
+      phone: formPhone.trim(),
+      address: formAddress.trim(),
+      region: formRegion.trim() || undefined,
+      notes: formNotes.trim(),
+      type: formType,
+      openingBalance: opening,
+    };
 
     if (editingParty) {
-      onUpdateParty(editingParty.id, {
-        name: formName.trim(),
-        phone: formPhone.trim(),
-        address: formAddress.trim(),
-        region: formRegion.trim() || undefined,
-        notes: formNotes.trim(),
-        type: formType,
-        openingBalance: opening,
-      });
+      onUpdateParty(editingParty.id, payload);
     } else {
-      onAddParty({
-        name: formName.trim(),
-        phone: formPhone.trim(),
-        address: formAddress.trim(),
-        region: formRegion.trim() || undefined,
-        notes: formNotes.trim(),
-        type: formType,
-        openingBalance: opening,
-      });
+      onAddParty(payload);
     }
     setIsAddModalOpen(false);
   };
 
-  // Filtered and searched parties
   const filteredParties = useMemo(() => {
     return parties
       .filter((p) => p.type === activeSegment)
@@ -212,6 +185,14 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
     return filteredParties.reduce((sum, p) => sum + p.currentBalance, 0);
   }, [filteredParties]);
 
+  const activeFiltersCount = useMemo(() => {
+    let count = 0;
+    if (balanceFilter !== 'all') count++;
+    if (selectedRegion !== 'all') count++;
+    if (sortBy !== 'highestDebt') count++;
+    return count;
+  }, [balanceFilter, selectedRegion, sortBy]);
+
   const [feedbackNotice, setFeedbackNotice] = useState<string>('');
 
   const handleWhatsAppClick = (party: Party, e: React.MouseEvent) => {
@@ -232,8 +213,7 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
   const handleImportContact = async () => {
     try {
       if ('contacts' in navigator && 'ContactsManager' in window) {
-        const props = ['name', 'tel'];
-        const contacts = await (navigator as any).contacts.select(props, { multiple: false });
+        const contacts = await (navigator as any).contacts.select(['name', 'tel'], { multiple: false });
         if (contacts && contacts[0]) {
           const c = contacts[0];
           const contactName = (c.name && c.name[0]) || '';
@@ -245,7 +225,11 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
           }
         }
       } else {
-        setFeedbackNotice(isRtl ? 'استيراد جهات الاتصال مدعوم عبر متصفح الجوال' : 'Contact import is supported on mobile browser');
+        setFeedbackNotice(
+          isRtl
+            ? 'استيراد جهات الاتصال متاح عبر متصفح الجوال'
+            : 'Contact import is supported on mobile browsers'
+        );
         setTimeout(() => setFeedbackNotice(''), 3500);
       }
     } catch (e) {
@@ -253,442 +237,459 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
     }
   };
 
-  return (
-    <div id="party-directory-view" className="p-4 space-y-4">
-      {/* Header & Segmented Control */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <h1 className="text-base font-bold text-slate-900">
-              {t.partiesTitle}
-            </h1>
-            <p className="text-xs text-slate-400">
-              {activeSegment === 'CUSTOMER'
-                ? t.customersTab
-                : t.distributorsTab}
-            </p>
-          </div>
+  const resetAllFilters = () => {
+    setSelectedRegion('all');
+    setBalanceFilter('all');
+    setSearchQuery('');
+    setSortBy('highestDebt');
+  };
 
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={handleImportContact}
-              title={isRtl ? 'استيراد من جهات الاتصال' : 'Import from Contacts'}
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold border border-slate-300/60 shadow-2xs transition-all"
-            >
-              <Contact className="w-3.5 h-3.5 text-cyan-600" />
-              <span className="hidden sm:inline">{isRtl ? 'جهات الاتصال' : 'Contacts'}</span>
-            </button>
-            <button
-              id="btn-open-add-party"
-              onClick={handleOpenAdd}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-bold shadow-sm shadow-cyan-950/30 transition-all active:scale-98"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>
-                {activeSegment === 'CUSTOMER' ? t.addCustomer : t.addDistributor}
-              </span>
-            </button>
+  return (
+    <div
+      id="party-directory-view"
+      className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 space-y-5"
+    >
+      {/* Clean Page Header */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+            {t.partiesTitle}
+          </h1>
+          <div className="mt-1 flex items-center gap-2 text-xs text-slate-500 flex-wrap">
+            <span className="font-mono tabular-nums font-semibold text-slate-700">
+              {filteredParties.length} {isRtl ? 'حساب' : 'accounts'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              {activeSegment === 'CUSTOMER' ? t.totalReceivable : t.totalPayable}:{' '}
+              <strong
+                className={`font-mono tabular-nums ${
+                  activeSegment === 'CUSTOMER' ? 'text-rose-600' : 'text-amber-700'
+                }`}
+              >
+                {formatCurrency(totalOutstanding, currency, lang)}
+              </strong>
+            </span>
           </div>
         </div>
 
-        {feedbackNotice && (
-          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-            <span>{feedbackNotice}</span>
-          </div>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleImportContact}
+            title={isRtl ? 'استيراد من جهات الاتصال' : 'Import from Contacts'}
+            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Contact className="w-4 h-4 text-cyan-700" />
+            <span className="hidden sm:inline">{isRtl ? 'جهات الاتصال' : 'Contacts'}</span>
+          </button>
 
-        {/* Segmented Control (Customers vs Distributors) */}
+          <button
+            type="button"
+            id="btn-open-add-party"
+            onClick={handleOpenAdd}
+            className="flex-1 sm:flex-initial min-h-[42px] px-4 py-2 rounded-xl bg-cyan-700 hover:bg-cyan-800 active:scale-[0.98] text-white text-xs font-bold transition-all inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            <span>{activeSegment === 'CUSTOMER' ? t.addCustomer : t.addDistributor}</span>
+          </button>
+        </div>
+      </div>
+
+      {feedbackNotice && (
+        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>{feedbackNotice}</span>
+        </div>
+      )}
+
+      {/* Compact Single-Row Responsive Controls Bar */}
+      <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+        {/* Customers / Distributors Segmented Control */}
         <div
           id="party-segmented-control"
-          className="grid grid-cols-2 p-1 bg-white rounded-xl border border-slate-200 shadow-2xs"
+          className="grid grid-cols-2 p-1 bg-slate-200/70 rounded-xl shrink-0 md:w-72"
         >
           <button
+            type="button"
             id="tab-segment-customers"
             onClick={() => setActiveSegment('CUSTOMER')}
-            className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
               activeSegment === 'CUSTOMER'
-                ? 'bg-slate-100 text-green-600 shadow-xs border border-slate-300/60'
-                : 'text-slate-400 hover:text-slate-800 border border-transparent'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            {t.customersTab}
+            {isRtl ? 'العملاء' : 'Customers'}
           </button>
           <button
+            type="button"
             id="tab-segment-distributors"
             onClick={() => setActiveSegment('DISTRIBUTOR')}
-            className={`py-2 px-3 rounded-lg text-xs font-bold transition-all ${
+            className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors whitespace-nowrap cursor-pointer ${
               activeSegment === 'DISTRIBUTOR'
-                ? 'bg-slate-100 text-amber-600 shadow-xs border border-slate-300/60'
-                : 'text-slate-400 hover:text-slate-800 border border-transparent'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            {t.distributorsTab}
+            {isRtl ? 'الموردون' : 'Suppliers'}
           </button>
         </div>
 
-        {/* Search Bar & Filter Chips */}
-        <div className="space-y-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        {/* Search Input + Filter Drawer Toggle */}
+        <div className="flex items-center gap-2 flex-1">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               id="input-search-parties"
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.searchPlaceholder}
-              className="w-full bg-white text-slate-900 placeholder-slate-400 text-xs rounded-xl ps-9 pe-11 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 shadow-2xs"
+              className="w-full min-h-[44px] bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-xs rounded-xl ps-10 pe-10 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-600 focus:ring-2 focus:ring-cyan-600/10"
             />
             {searchQuery && (
               <button
+                type="button"
                 onClick={() => setSearchQuery('')}
-                aria-label={isRtl ? 'مسح البحث' : 'Clear search'}
-                className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-400 hover:text-slate-800 transition-colors"
+                aria-label={t.clearSearch}
+                className="absolute end-1 top-1/2 -translate-y-1/2 min-w-[38px] min-h-[38px] flex items-center justify-center text-slate-400 hover:text-slate-800"
               >
                 <X className="w-4 h-4" />
               </button>
             )}
           </div>
 
-          {/* Filter Chips */}
-          <div className="flex items-center gap-2 overflow-x-auto pb-1 text-xs">
-            <button
-              onClick={() => setBalanceFilter('all')}
-              className={`min-h-[44px] px-3.5 py-2.5 rounded-xl font-medium transition-all inline-flex items-center justify-center shrink-0 ${
-                balanceFilter === 'all'
-                  ? 'bg-slate-100 text-slate-900 font-bold border border-slate-300 shadow-2xs'
-                  : 'bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 border border-slate-200/80'
-              }`}
-            >
-              {t.allBalances} ({parties.filter((p) => p.type === activeSegment).length})
-            </button>
-            <button
-              onClick={() => setBalanceFilter('debtors')}
-              className={`min-h-[44px] px-3.5 py-2.5 rounded-xl font-medium transition-all inline-flex items-center justify-center shrink-0 ${
-                balanceFilter === 'debtors'
-                  ? 'bg-rose-50 text-rose-700 font-bold border border-rose-200 shadow-2xs'
-                  : 'bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 border border-slate-200/80'
-              }`}
-            >
-              {t.onlyDebtors}
-            </button>
-            <button
-              onClick={() => setBalanceFilter('settled')}
-              className={`min-h-[44px] px-3.5 py-2.5 rounded-xl font-medium transition-all inline-flex items-center justify-center shrink-0 ${
-                balanceFilter === 'settled'
-                  ? 'bg-green-50 text-green-700 font-bold border border-green-200 shadow-2xs'
-                  : 'bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-800 border border-slate-200/80'
-              }`}
-            >
-              {t.onlyZeroBalance}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => setShowFiltersPanel((prev) => !prev)}
+            className={`min-h-[44px] px-3.5 py-2 rounded-xl border text-xs font-semibold transition-colors inline-flex items-center gap-2 shrink-0 whitespace-nowrap cursor-pointer ${
+              showFiltersPanel || activeFiltersCount > 0
+                ? 'bg-cyan-50 text-cyan-800 border-cyan-200'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+            }`}
+          >
+            <SlidersHorizontal className="w-4 h-4 shrink-0" />
+            <span>{t.filtersAndSort}</span>
+            {activeFiltersCount > 0 && (
+              <span className="font-mono tabular-nums font-bold text-cyan-700">
+                ({activeFiltersCount})
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
 
-          {/* Regional Neighborhood Filter Bar */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs pt-0.5">
-            <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1 shrink-0 ps-1">
-              <MapPin className="w-3.5 h-3.5 text-cyan-600 shrink-0" />
-              <span>{t.region}:</span>
-            </span>
-            <button
-              onClick={() => setSelectedRegion('all')}
-              className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all inline-flex items-center justify-center shrink-0 ${
-                selectedRegion === 'all'
-                  ? 'bg-cyan-700 text-white shadow-xs'
-                  : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'
-              }`}
-            >
-              {t.allRegions}
-            </button>
-            {availableRegions.map((reg) => {
-              const count = getRegionPartyCount(reg);
-              const isSelected =
-                typeof selectedRegion === 'string' &&
-                typeof reg === 'string' &&
-                selectedRegion.toLowerCase() === reg.toLowerCase();
-              return (
-                <button
-                  key={reg}
-                  onClick={() => setSelectedRegion(isSelected ? 'all' : reg)}
-                  className={`min-h-[36px] px-3 py-1.5 rounded-xl text-xs font-bold transition-all inline-flex items-center gap-1.5 shrink-0 ${
-                    isSelected
-                      ? 'bg-cyan-700 text-white shadow-xs'
-                      : 'bg-white text-slate-600 hover:bg-slate-50 border border-slate-200'
-                  }`}
-                >
-                  <span>{reg}</span>
-                  <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono ${
-                      isSelected ? 'bg-white/25 text-white' : 'bg-slate-100 text-slate-500'
+      {/* Collapsible Filter & Sort Panel (Keeps list above the fold by default) */}
+      {showFiltersPanel && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 space-y-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* Balance Status */}
+            <div className="space-y-1.5">
+              <div className="font-semibold text-slate-500">
+                {isRtl ? 'حالة الرصيد' : 'Balance Status'}
+              </div>
+              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                {(['all', 'debtors', 'settled'] as const).map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    onClick={() => setBalanceFilter(status)}
+                    className={`flex-1 min-h-[36px] px-2 py-1 rounded-lg font-semibold transition-colors cursor-pointer ${
+                      balanceFilter === status
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Sorting & Filter Reset Controls */}
-          <div className="flex items-center justify-between gap-2 text-xs pt-1 flex-wrap">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="text-[11px] font-bold text-slate-500 flex items-center gap-1">
-                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400" />
-                <span>{t.sortBy}:</span>
-              </span>
-              <div className="flex items-center gap-1 bg-white p-0.5 rounded-xl border border-slate-200">
-                <button
-                  onClick={() => setSortBy('highestDebt')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                    sortBy === 'highestDebt'
-                      ? 'bg-slate-100 text-slate-900 shadow-2xs font-black'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  {t.sortHighestDebt}
-                </button>
-                <button
-                  onClick={() => setSortBy('lowestDebt')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                    sortBy === 'lowestDebt'
-                      ? 'bg-slate-100 text-slate-900 shadow-2xs font-black'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  {t.sortLowestDebt}
-                </button>
-                <button
-                  onClick={() => setSortBy('name')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                    sortBy === 'name'
-                      ? 'bg-slate-100 text-slate-900 shadow-2xs font-black'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  {t.sortName}
-                </button>
-                <button
-                  onClick={() => setSortBy('recent')}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
-                    sortBy === 'recent'
-                      ? 'bg-slate-100 text-slate-900 shadow-2xs font-black'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  {t.sortRecent}
-                </button>
+                    {status === 'all'
+                      ? t.allBalances
+                      : status === 'debtors'
+                      ? t.onlyDebtors
+                      : t.onlyZeroBalance}
+                  </button>
+                ))}
               </div>
             </div>
 
-            {((typeof selectedRegion === 'string' && selectedRegion !== 'all') || balanceFilter !== 'all' || searchQuery.trim() !== '' || sortBy !== 'highestDebt') && (
-              <button
-                onClick={() => {
-                  setSelectedRegion('all');
-                  setBalanceFilter('all');
-                  setSearchQuery('');
-                  setSortBy('highestDebt');
-                }}
-                className="flex items-center gap-1 px-2.5 py-1 rounded-xl bg-slate-100 hover:bg-slate-200 text-rose-600 text-[11px] font-bold transition-colors border border-rose-200/60"
+            {/* Region Filter */}
+            <div className="space-y-1.5">
+              <label className="block font-semibold text-slate-500">{t.region}</label>
+              <select
+                value={selectedRegion}
+                onChange={(e) => setSelectedRegion(e.target.value)}
+                className="w-full min-h-[42px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-cyan-600"
               >
-                <RotateCcw className="w-3 h-3" />
+                <option value="all">{t.allRegions}</option>
+                {availableRegions.map((reg) => (
+                  <option key={reg} value={reg}>
+                    {reg}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Sort By */}
+            <div className="space-y-1.5">
+              <label className="block font-semibold text-slate-500">{t.sortBy}</label>
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value as any)}
+                className="w-full min-h-[42px] bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-none focus:border-cyan-600"
+              >
+                <option value="highestDebt">{t.sortHighestDebt}</option>
+                <option value="lowestDebt">{t.sortLowestDebt}</option>
+                <option value="name">{t.sortName}</option>
+                <option value="recent">{t.sortRecent}</option>
+              </select>
+            </div>
+          </div>
+
+          {activeFiltersCount > 0 && (
+            <div className="pt-2 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={resetAllFilters}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 hover:text-rose-700 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
                 <span>{t.clearFilters}</span>
               </button>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Directory Total Banner */}
-      <div className="bg-white/90 p-3 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between text-xs">
-        <div className="flex items-center gap-1.5">
-          <span className="text-slate-500 font-medium">
-            {typeof selectedRegion === 'string' && selectedRegion !== 'all'
-              ? `${isRtl ? 'مستحقات' : 'Outstanding in'} (${selectedRegion})`
-              : activeSegment === 'CUSTOMER'
-              ? t.totalReceivable
-              : t.totalPayable}
-            :
-          </span>
-          {typeof selectedRegion === 'string' && selectedRegion !== 'all' && (
-            <span className="text-[10px] font-bold text-cyan-700 bg-cyan-50 px-2 py-0.5 rounded-md border border-cyan-200">
-              {filteredParties.length} {isRtl ? 'جهة' : 'parties'}
-            </span>
+            </div>
           )}
         </div>
-        <span
-          className={`font-black font-mono text-sm ${
-            activeSegment === 'CUSTOMER' ? 'text-rose-600' : 'text-amber-600'
-          }`}
-        >
-          {formatCurrency(totalOutstanding, currency, lang)}
-        </span>
-      </div>
+      )}
 
-      {/* Party List Cards */}
-      <div id="parties-list-container" className="space-y-2.5">
+      {/* Active Regional Filter Quick Notice (when navigated from Dashboard or filtered) */}
+      {!showFiltersPanel && activeFiltersCount > 0 && (
+        <div className="flex items-center justify-between gap-2 px-1 text-xs text-slate-600">
+          <div className="flex items-center gap-2 flex-wrap">
+            {selectedRegion !== 'all' && (
+              <span className="font-semibold text-cyan-800">
+                {t.region}: {selectedRegion}
+              </span>
+            )}
+            {balanceFilter !== 'all' && (
+              <span className="font-semibold text-slate-700">
+                {balanceFilter === 'debtors' ? t.onlyDebtors : t.onlyZeroBalance}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={resetAllFilters}
+            className="text-rose-600 hover:text-rose-700 font-semibold inline-flex items-center gap-1 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>{t.clearFilters}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Responsive Party Grid (1 col mobile, 2 cols md+) */}
+      <div
+        id="parties-list-container"
+        className="grid grid-cols-1 md:grid-cols-2 gap-3.5"
+      >
         {filteredParties.length === 0 ? (
-          <div className="bg-white/60 rounded-2xl p-8 text-center border border-slate-200/60">
-            <AlertCircle className="w-8 h-8 mx-auto text-slate-400 mb-2 opacity-60" />
-            <p className="text-xs text-slate-400">
+          <div className="md:col-span-2 bg-white rounded-2xl p-10 text-center border border-slate-200/80 space-y-2">
+            <AlertCircle className="w-8 h-8 mx-auto text-slate-300" />
+            <p className="text-sm font-medium text-slate-500">
               {searchQuery
-                ? (isRtl ? 'لا توجد نتائج مطابقة لبحثك' : 'No matching parties found')
-                : (isRtl ? 'لا توجد حسابات مسجلة في هذا القسم' : 'No accounts recorded in this section')}
+                ? isRtl
+                  ? 'لا توجد نتائج مطابقة لبحثك'
+                  : 'No matching parties found'
+                : isRtl
+                ? 'لا توجد حسابات مسجلة في هذا القسم'
+                : 'No accounts recorded in this section'}
             </p>
           </div>
         ) : (
           filteredParties.map((party) => {
             const isSettled = party.currentBalance === 0;
             const isCustomer = party.type === 'CUSTOMER';
+            const isDeleting = confirmDeleteId === party.id;
 
-            // Balance Indicator Color Scheme:
-            // Customer: Red = Overdue / owes money, Green = Settled 0
-            // Distributor: Amber = Merchant owes distributor, Green = Settled 0
-            let badgeBg = 'bg-rose-50 border border-rose-200 text-rose-700';
-            let badgeText = isRtl ? 'مطلوب منه (له)' : 'Receivable';
+            const statusColor = isSettled
+              ? 'text-emerald-700'
+              : isCustomer
+              ? 'text-rose-600'
+              : 'text-amber-700';
 
-            if (isSettled) {
-              badgeBg = 'bg-green-50 border border-green-200 text-green-700';
-              badgeText = t.settled;
-            } else if (!isCustomer) {
-              badgeBg = 'bg-amber-50 border border-amber-200 text-amber-800';
-              badgeText = isRtl ? 'مستحق له (عليه)' : 'Payable';
-            }
+            const statusLabel = isSettled
+              ? t.settled
+              : isCustomer
+              ? isRtl
+                ? 'مستحق (له)'
+                : 'Receivable'
+              : isRtl
+              ? 'مستحق (عليه)'
+              : 'Payable';
 
             return (
               <div
                 key={party.id}
                 id={`party-item-${party.id}`}
                 onClick={() => onSelectPartyLedger(party)}
-                className="bg-white hover:bg-slate-50 cursor-pointer p-3.5 rounded-2xl border border-slate-200/80 hover:border-slate-300/80 transition-all shadow-2xs group"
+                className="bg-white hover:border-slate-300 cursor-pointer p-4 rounded-2xl border border-slate-200/80 transition-colors flex flex-col justify-between gap-3.5"
               >
-                <div className="flex items-start justify-between gap-2.5">
-                  {/* Visual Avatar Badge for Low-literacy Identification */}
-                  <div className={`w-10 h-10 rounded-2xl flex items-center justify-center font-black text-sm shrink-0 shadow-2xs ${getAvatarColorClass(party.name)}`}>
-                    {party.name.charAt(0)}
-                  </div>
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    <div
+                      className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold text-sm shrink-0 ${getAvatarColorClass(
+                        party.name
+                      )}`}
+                    >
+                      {party.name.charAt(0)}
+                    </div>
 
-                  {/* Party Details */}
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <h3 className="text-sm font-bold text-slate-900 truncate group-hover:text-green-600 transition-colors">
+                    <div className="min-w-0 flex-1">
+                      <h3 className="text-sm font-bold text-slate-900 truncate">
                         {party.name}
                       </h3>
-                      {isSettled ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-green-600 shrink-0" />
-                      ) : null}
-                    </div>
-
-                    <div className="text-xs text-slate-400 flex items-center gap-3 mt-1 flex-wrap">
-                      {party.phone && (
-                        <button
-                          onClick={(e) => handlePhoneCall(party.phone, e)}
-                          className="flex items-center gap-1 hover:text-slate-800"
-                        >
-                          <Phone className="w-3 h-3 text-slate-400" />
-                          <span className="font-mono">{party.phone}</span>
-                        </button>
-                      )}
-                      {(party.region || party.address) && (
-                        <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-50 border border-cyan-200/60 text-cyan-800 text-[11px] font-medium truncate max-w-[180px]">
-                          <MapPin className="w-3 h-3 text-cyan-600 shrink-0" />
-                          <span className="truncate">{party.region || party.address}</span>
-                        </div>
-                      )}
+                      <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
+                        {party.phone && (
+                          <button
+                            type="button"
+                            onClick={(e) => handlePhoneCall(party.phone, e)}
+                            className="inline-flex items-center gap-1 font-mono hover:text-slate-900"
+                          >
+                            <Phone className="w-3 h-3 text-slate-400" />
+                            <span>{party.phone}</span>
+                          </button>
+                        )}
+                        {party.phone && (party.region || party.address) && (
+                          <span aria-hidden="true">·</span>
+                        )}
+                        {(party.region || party.address) && (
+                          <span className="inline-flex items-center gap-1 truncate max-w-[180px]">
+                            <MapPin className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span className="truncate">{party.region || party.address}</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  {/* Balance Display */}
-                  <div className="text-end shrink-0 ps-2">
-                    <div className="text-xs font-black font-mono text-slate-900">
+                  {/* Unboxed Tabular Balance */}
+                  <div className="text-end shrink-0">
+                    <div className="text-sm sm:text-base font-bold font-mono tabular-nums text-slate-900">
                       {formatCurrency(party.currentBalance, currency, lang)}
                     </div>
-                    <span
-                      className={`inline-block text-xs font-semibold px-2 py-0.5 rounded-full border mt-1 shadow-2xs ${badgeBg}`}
-                    >
-                      {badgeText}
-                    </span>
+                    <div className={`text-[11px] font-semibold mt-0.5 ${statusColor}`}>
+                      {statusLabel}
+                    </div>
                   </div>
                 </div>
 
-                {/* Quick Card Action Buttons */}
-                <div className="mt-3 pt-2.5 border-t border-slate-200/60 flex items-center justify-between text-xs">
-                  <div className="flex items-center gap-1.5">
-                    {/* Open Detailed Ledger */}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectPartyLedger(party);
-                      }}
-                      className="flex items-center gap-1 min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs border border-slate-300/50 shadow-2xs transition-colors"
+                {/* Clean Concise Card Footer Actions */}
+                <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                  {isDeleting ? (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="w-full flex items-center justify-between gap-2"
                     >
-                      <FileSpreadsheet className="w-3.5 h-3.5 text-green-600" />
-                      <span>{t.accountStatement}</span>
-                    </button>
+                      <span className="text-xs font-semibold text-rose-700 truncate">
+                        {party.currentBalance !== 0
+                          ? isRtl
+                            ? 'يوجد رصيد نشط! أرشفة؟'
+                            : 'Active balance! Archive?'
+                          : isRtl
+                          ? 'تأكيد حذف الحساب؟'
+                          : 'Delete account?'}
+                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="min-h-[36px] px-3 py-1 rounded-lg bg-slate-100 text-slate-700 text-xs font-semibold"
+                        >
+                          {t.cancel}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteParty(party.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="min-h-[36px] px-3 py-1 rounded-lg bg-rose-600 text-white text-xs font-bold"
+                        >
+                          {t.confirmDelete}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectPartyLedger(party);
+                          }}
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold text-xs border border-slate-200/80 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-cyan-700" />
+                          <span>{t.accountStatement}</span>
+                        </button>
 
-                    {/* Receive Payment / Pay */}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onOpenReceivePaymentForParty(party);
-                      }}
-                      className="flex items-center gap-1 min-h-[44px] px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs border border-slate-300/50 shadow-2xs transition-colors"
-                    >
-                      {isCustomer ? (
-                        <>
-                          <ArrowDownLeft className="w-3.5 h-3.5 text-sky-600" />
-                          <span>{t.receivePayment}</span>
-                        </>
-                      ) : (
-                        <>
-                          <ArrowUpRight className="w-3.5 h-3.5 text-purple-600" />
-                          <span>{t.payDistributor}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenReceivePaymentForParty(party);
+                          }}
+                          className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold text-xs border border-slate-200/80 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        >
+                          {isCustomer ? (
+                            <>
+                              <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600" />
+                              <span>{isRtl ? 'قبض' : 'Receive'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <ArrowUpRight className="w-3.5 h-3.5 text-amber-600" />
+                              <span>{isRtl ? 'صرف' : 'Pay'}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
 
-                  <div className="flex items-center gap-1.5">
-                    {/* WhatsApp Quick Message */}
-                    <button
-                      onClick={(e) => handleWhatsAppClick(party, e)}
-                      title={t.shareWhatsApp}
-                      aria-label={t.shareWhatsApp}
-                      className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 shadow-2xs transition-colors"
-                    >
-                      <MessageSquare className="w-4 h-4" />
-                    </button>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => handleWhatsAppClick(party, e)}
+                          title={t.shareWhatsApp}
+                          aria-label={t.shareWhatsApp}
+                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-emerald-700 hover:bg-emerald-50 transition-colors cursor-pointer"
+                        >
+                          <MessageSquare className="w-4 h-4" />
+                        </button>
 
-                    {/* Edit Party Info */}
-                    <button
-                      onClick={(e) => handleOpenEdit(party, e)}
-                      title={t.editParty}
-                      aria-label={t.editParty}
-                      className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 border border-slate-300/50 shadow-2xs transition-colors"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
+                        <button
+                          type="button"
+                          onClick={(e) => handleOpenEdit(party, e)}
+                          title={t.editParty}
+                          aria-label={t.editParty}
+                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
 
-                    {/* Delete Party */}
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (party.currentBalance !== 0) {
-                          const confirmMsg = isRtl
-                            ? `تنبيه: هذا الحساب لديه رصيد نشط (${formatCurrency(party.currentBalance, currency, lang)}). هل أنت متأكد من رغبتك في أرشفة الحساب؟`
-                            : `Warning: This account has an active balance of ${formatCurrency(party.currentBalance, currency, lang)}. Are you sure you want to archive it?`;
-                          if (!window.confirm(confirmMsg)) return;
-                        } else if (!window.confirm(t.deleteConfirm)) {
-                          return;
-                        }
-                        onDeleteParty(party.id);
-                      }}
-                      title={t.deleteParty}
-                      aria-label={t.deleteParty}
-                      className="w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-rose-50 text-slate-500 hover:text-rose-600 border border-slate-300/50 shadow-2xs transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setConfirmDeleteId(party.id);
+                          }}
+                          title={t.deleteParty}
+                          aria-label={t.deleteParty}
+                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -700,14 +701,17 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
       {isAddModalOpen && (
         <div
           id="modal-add-party-backdrop"
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end md:items-center justify-center p-0 md:p-4"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setIsAddModalOpen(false);
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto"
         >
           <div
             id="modal-add-party-container"
-            className="w-full max-w-md bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-5 space-y-4 shadow-2xl animate-in slide-in-from-bottom pb-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+1rem))]"
+            className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]"
           >
-            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
-              <h2 className="text-sm font-bold text-slate-900">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h2 className="text-base font-bold text-slate-900">
                 {editingParty
                   ? t.editParty
                   : formType === 'CUSTOMER'
@@ -715,28 +719,28 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                   : t.addDistributor}
               </h2>
               <button
+                type="button"
                 onClick={() => setIsAddModalOpen(false)}
-                aria-label={isRtl ? 'إغلاق' : 'Close'}
-                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 transition-colors"
+                aria-label={t.close}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveParty} className="space-y-3">
-              {/* Type Switcher */}
+            <form onSubmit={handleSaveParty} className="space-y-3.5">
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
                   {t.partyType}
                 </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setFormType('CUSTOMER')}
-                    className={`py-2 rounded-xl text-xs font-bold border transition-all ${
+                    className={`min-h-[42px] py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                       formType === 'CUSTOMER'
-                        ? 'bg-green-50 text-green-600 border-cyan-700/50 shadow-2xs'
-                        : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-800'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
                     }`}
                   >
                     {t.customer}
@@ -744,10 +748,10 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                   <button
                     type="button"
                     onClick={() => setFormType('DISTRIBUTOR')}
-                    className={`py-2 rounded-xl text-xs font-bold border transition-all ${
+                    className={`min-h-[42px] py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
                       formType === 'DISTRIBUTOR'
-                        ? 'bg-amber-50 text-amber-600 border-amber-700/50 shadow-2xs'
-                        : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-800'
+                        ? 'bg-amber-50 text-amber-700 border-amber-200'
+                        : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-slate-800'
                     }`}
                   >
                     {t.distributor}
@@ -755,10 +759,9 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                 </div>
               </div>
 
-              {/* Name */}
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  {t.partyName} <span className="text-rose-400">*</span>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  {t.partyName} <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
@@ -767,39 +770,56 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder={
                     formType === 'CUSTOMER'
-                      ? (isRtl ? 'مثال: بقالة الأمل - خالد' : 'e.g. Hope Grocery - Khaled')
-                      : (isRtl ? 'مثال: شركة المراعي للتوزيع' : 'e.g. Almarai Distribution Co.')
+                      ? isRtl
+                        ? 'مثال: بقالة الأمل - خالد'
+                        : 'e.g. Hope Grocery - Khaled'
+                      : isRtl
+                      ? 'مثال: شركة المراعي للتوزيع'
+                      : 'e.g. Almarai Distribution Co.'
                   }
-                  className="w-full bg-slate-50 text-slate-900 placeholder-slate-500 text-xs rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 shadow-2xs"
+                  className="w-full min-h-[44px] bg-slate-50 focus:bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-xs rounded-xl px-3.5 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-600"
                 />
               </div>
 
-              {/* Phone */}
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  {t.partyPhone}
-                </label>
-                <input
-                  type="tel"
-                  value={formPhone}
-                  onChange={(e) => setFormPhone(e.target.value)}
-                  placeholder="+966 5x xxx xxxx"
-                  className="w-full bg-slate-50 text-slate-900 placeholder-slate-500 text-xs rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 font-mono shadow-2xs"
-                />
-              </div>
-
-              {/* Region / Neighborhood */}
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-xs text-slate-500 font-medium">
-                    {t.region}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    {t.partyPhone}
                   </label>
-                  <span className="text-[10px] text-cyan-600 font-bold">
-                    {isRtl ? 'تصنيف جغرافي ومسارات' : 'Route & Regional tag'}
-                  </span>
+                  <input
+                    type="tel"
+                    value={formPhone}
+                    onChange={(e) => setFormPhone(e.target.value)}
+                    placeholder="+966 5x xxx xxxx"
+                    className="w-full min-h-[44px] bg-slate-50 focus:bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-xs rounded-xl px-3.5 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-600 font-mono"
+                  />
                 </div>
-                {/* Popular neighborhood quick chips */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1.5 mb-1.5 text-[11px]">
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    {isRtl ? 'الرصيد الافتتاحي' : 'Opening Balance'}
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      step="any"
+                      value={formOpeningBalance}
+                      onChange={(e) => setFormOpeningBalance(e.target.value)}
+                      placeholder="0"
+                      className="w-full min-h-[44px] bg-slate-50 focus:bg-white text-slate-900 text-sm sm:text-xs rounded-xl ps-3.5 pe-12 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-600 font-mono tabular-nums font-bold"
+                    />
+                    <span className="absolute end-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-mono">
+                      {currency}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  {t.region}
+                </label>
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1.5 mb-1">
                   {popularRegions.map((r) => (
                     <button
                       key={r}
@@ -808,10 +828,10 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                         setFormRegion(r);
                         if (!formAddress.trim()) setFormAddress(r);
                       }}
-                      className={`px-2.5 py-1 rounded-lg border text-xs font-semibold shrink-0 transition-colors ${
+                      className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold shrink-0 transition-colors cursor-pointer ${
                         formRegion === r
-                          ? 'bg-cyan-700 text-white border-cyan-800'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200 border-slate-300/60'
+                          ? 'bg-cyan-700 text-white border-cyan-700'
+                          : 'bg-slate-50 text-slate-700 hover:bg-slate-100 border-slate-200'
                       }`}
                     >
                       {r}
@@ -823,13 +843,12 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                   value={formRegion}
                   onChange={(e) => setFormRegion(e.target.value)}
                   placeholder={isRtl ? 'اسم الحي (مثال: حي الياسمين)' : 'e.g. Al-Yasmin District'}
-                  className="w-full bg-slate-50 text-slate-900 placeholder-slate-400 text-xs rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 shadow-2xs"
+                  className="w-full min-h-[44px] bg-slate-50 focus:bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-xs rounded-xl px-3.5 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-600"
                 />
               </div>
 
-              {/* Address */}
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
                   {t.partyAddress}
                 </label>
                 <input
@@ -837,61 +856,38 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
                   value={formAddress}
                   onChange={(e) => setFormAddress(e.target.value)}
                   placeholder={isRtl ? 'الشارع / رقم المبنى / المعلم' : 'Street / Building / Landmark'}
-                  className="w-full bg-slate-50 text-slate-900 placeholder-slate-500 text-xs rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 shadow-2xs"
+                  className="w-full min-h-[44px] bg-slate-50 focus:bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-xs rounded-xl px-3.5 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-600"
                 />
               </div>
 
-              {/* Opening Balance (رصيد افتتاحي) */}
               <div>
-                <label className="block text-xs text-slate-400 mb-1">
-                  {isRtl ? 'الرصيد الافتتاحي (ديون سابقة)' : 'Opening Balance (Initial Credit)'}
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    step="any"
-                    value={formOpeningBalance}
-                    onChange={(e) => setFormOpeningBalance(e.target.value)}
-                    placeholder="0"
-                    className="w-full bg-slate-50 text-slate-900 placeholder-slate-500 text-xs rounded-xl px-3 py-2.5 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 font-mono font-bold shadow-2xs"
-                  />
-                  <span className="absolute end-3 top-1/2 -translate-y-1/2 text-xs text-slate-400 font-mono">
-                    {currency}
-                  </span>
-                </div>
-                <p className="text-[10px] text-slate-400 mt-1">
-                  {isRtl
-                    ? 'أدخل الرصيد المتبقي على العميل أو للمورد قبل استخدام التطبيق'
-                    : 'Enter existing debt balance from prior ledgers'}
-                </p>
-              </div>
-
-              {/* Notes */}
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
                   {t.partyNotes}
                 </label>
                 <textarea
                   rows={2}
                   value={formNotes}
                   onChange={(e) => setFormNotes(e.target.value)}
-                  placeholder={isRtl ? 'ملاحظات الاتفاق على السداد أو شروط الآجل...' : 'Payment terms or credit agreement...'}
-                  className="w-full bg-slate-50 text-slate-900 placeholder-slate-500 text-xs rounded-xl px-3 py-2 border border-slate-200 focus:outline-none focus:border-cyan-500 focus:ring-1 focus:ring-cyan-500/20 resize-none shadow-2xs"
+                  placeholder={
+                    isRtl
+                      ? 'ملاحظات الاتفاق على السداد أو شروط الآجل...'
+                      : 'Payment terms or credit agreement...'
+                  }
+                  className="w-full bg-slate-50 focus:bg-white text-slate-900 placeholder-slate-400 text-sm sm:text-xs rounded-xl px-3.5 py-2 border border-slate-200 focus:outline-none focus:border-cyan-600 resize-none"
                 />
               </div>
 
-              {/* Buttons */}
-              <div className="pt-2 flex items-center gap-2">
+              <div className="pt-2 flex items-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => setIsAddModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-semibold text-xs hover:bg-slate-200 transition-colors border border-slate-300/50 shadow-2xs"
+                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-slate-100 text-slate-700 font-semibold text-xs hover:bg-slate-200 transition-colors cursor-pointer"
                 >
                   {t.cancel}
                 </button>
                 <button
                   type="submit"
-                  className="flex-1 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-xs shadow-md shadow-cyan-950/30 transition-all active:scale-98"
+                  className="flex-1 min-h-[44px] py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 text-white font-bold text-xs transition-colors cursor-pointer"
                 >
                   {t.saveParty}
                 </button>

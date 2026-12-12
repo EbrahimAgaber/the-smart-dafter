@@ -28,7 +28,7 @@ import { generateInvoicePdf, shareOrDownloadPdf } from '../utils/pdfGenerator';
 import { generateZatcaTlvQrString } from '../utils/zatca';
 import { sharePdfToWhatsApp } from '../utils/whatsappShare';
 import { verifyPdfBlobIntegrity, type PdfIntegrityResult, type IntegrityCheckStatus } from '../utils/pdfIntegrity';
-import { getDocumentNaming } from '../utils/messageEngine';
+import { getDocumentNaming, isSaleType, isSupplyType } from '../utils/messageEngine';
 
 interface InvoicePdfModalProps {
   transaction: Transaction;
@@ -68,15 +68,21 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
   const [recipientPhone, setRecipientPhone] = useState<string>(() => formatLocalPhoneInput(party.phone || ''));
   const [pdfFormat, setPdfFormat] = useState<'MOBILE_PHONE' | 'A4' | 'THERMAL_80MM'>('MOBILE_PHONE');
 
-  const isSale = transaction.type === 'SALE_CREDIT';
-  const isSupply = transaction.type === 'SUPPLY_CREDIT';
+  const isSale = isSaleType(transaction.type);
+  const isSupply = isSupplyType(transaction.type);
   const isReceipt = transaction.type === 'PAYMENT_RECEIVED';
   const isPayment = transaction.type === 'PAYMENT_PAID';
   const isQuotation = transaction.type === 'QUOTATION';
   const isReturn = transaction.type === 'RETURN_SALE';
+  const remainingAmount = Math.max(0, Math.round((transaction.totalAmount - transaction.paidAmount) * 100) / 100);
+  const isFullySettled = remainingAmount <= 0;
 
   const isVatApplied = Boolean(transaction.taxAmount && transaction.taxAmount > 0);
-  const docNaming = getDocumentNaming(transaction.type, lang, isVatApplied);
+  const docNaming = getDocumentNaming(transaction.type, lang, isVatApplied, {
+    totalAmount: transaction.totalAmount,
+    paidAmount: transaction.paidAmount,
+    settlementMode: transaction.settlementMode,
+  });
   const docTitle = docNaming.title;
 
   const pdfFileName = `${profile.name.replace(/\s+/g, '_')}_${docTitle.replace(/\s+/g, '_')}_${transaction.receiptNumber}.pdf`;
@@ -683,24 +689,10 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
                   </div>
                 </div>
 
-                {profile.crNumber && (
-                  <div className="text-xs sm:text-sm text-stone-600 mt-1">
-                    <span>{t.crNumber}: </span>
-                    <span className="font-mono font-bold">{profile.crNumber}</span>
-                  </div>
-                )}
-
                 {profile.taxNumber && (
-                  <div className="text-xs sm:text-sm text-stone-600 mt-0.5">
+                  <div className="text-xs sm:text-sm text-stone-600 mt-1">
                     <span>{t.taxNumber}: </span>
                     <span className="font-mono font-bold">{profile.taxNumber}</span>
-                  </div>
-                )}
-
-                {profile.address && (
-                  <div className="text-xs sm:text-sm text-stone-600 mt-0.5">
-                    <span>{t.businessAddress}: </span>
-                    <span className="font-medium">{profile.address}</span>
                   </div>
                 )}
               </div>
@@ -747,33 +739,35 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
                 )}
               </div>
 
-              {isQuotation ? (
-                <div className="text-end">
-                  <span className="text-xs uppercase font-bold text-indigo-600 block">
-                    {isRtl ? 'الأثر المالي للعرض' : 'Financial Impact'}
-                  </span>
-                  <div className="text-sm sm:text-base font-black text-indigo-900 mt-0.5">
-                    {isRtl ? 'لا يترتب أي دين (0.00 ر.س)' : 'Zero Debt (0.00 SAR)'}
-                  </div>
-                  <span className="text-[11px] text-indigo-600">
-                    {isRtl ? 'عرض سعر تقديري غير ملزم' : 'Non-binding price quote'}
-                  </span>
-                </div>
-              ) : (
-                <div className="text-end">
-                  <span className="text-xs uppercase font-bold text-stone-500 block">
-                    {t.currentBalance}
-                  </span>
-                  <div className="text-base sm:text-lg font-black font-mono text-stone-900 mt-0.5">
-                    {formatCurrency(party.currentBalance, currency, lang)}
-                  </div>
-                  <span className="text-xs text-stone-500">
-                    {party.type === 'CUSTOMER'
-                      ? (isRtl ? 'ذمم مدينة مطلوبة' : 'Account Receivable')
-                      : (isRtl ? 'ذمم دائنة مستحقة' : 'Account Payable')}
-                  </span>
-                </div>
-              )}
+              <div className="text-end">
+                {party.isSystemWalkIn ? (
+                  <>
+                    <span className="text-xs uppercase font-bold text-stone-500 block">
+                      {isRtl ? 'حالة السداد' : 'Payment Status'}
+                    </span>
+                    <div className="text-sm sm:text-base font-black text-emerald-700 mt-0.5">
+                      {isRtl ? 'مدفوع نقداً بالكامل' : 'Paid in Full'}
+                    </div>
+                    <span className="text-xs text-stone-500">
+                      {isRtl ? 'عملية نقدية مباشرة' : 'Direct Cash Sale'}
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="text-xs uppercase font-bold text-stone-500 block">
+                      {t.currentBalance}
+                    </span>
+                    <div className="text-base sm:text-lg font-black font-mono text-stone-900 mt-0.5">
+                      {formatCurrency(party.currentBalance, currency, lang)}
+                    </div>
+                    <span className="text-xs text-stone-500">
+                      {party.type === 'CUSTOMER'
+                        ? (isRtl ? 'ذمم مدينة مطلوبة' : 'Account Receivable')
+                        : (isRtl ? 'ذمم دائنة مستحقة' : 'Account Payable')}
+                    </span>
+                  </>
+                )}
+              </div>
             </div>
 
             {/* Line Items Table (if any) */}
@@ -881,25 +875,19 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
 
               {/* Row 5: Total (الإجمالي النهائي) */}
               <div className="flex items-center justify-between text-sm sm:text-base pt-2 border-t-2 border-stone-300 font-bold">
-                <span className="text-stone-900 font-black">
-                  {isQuotation
-                    ? (isRtl ? 'إجمالي عرض السعر التقديري:' : 'Quotation Total Estimate:')
-                    : `${t.invoiceTotal}:`}
-                </span>
-                <span className={`font-black font-mono text-base sm:text-lg ${isQuotation ? 'text-indigo-800' : 'text-cyan-800'}`}>
+                <span className="text-stone-900 font-black">{t.invoiceTotal}:</span>
+                <span className="font-black font-mono text-cyan-800 text-base sm:text-lg">
                   {formatCurrency(transaction.totalAmount, currency, lang)}
                 </span>
               </div>
 
-              {/* Paid Now (Invoices and returns only, never on quotations) */}
-              {!isQuotation && (
-                <div className="flex items-center justify-between text-xs pt-1 border-t border-stone-200">
-                  <span className="text-stone-600 font-medium">{t.paidNow}:</span>
-                  <span className="font-bold font-mono text-cyan-700">
-                    {formatCurrency(transaction.paidAmount, currency, lang)}
-                  </span>
-                </div>
-              )}
+              {/* Paid Now */}
+              <div className="flex items-center justify-between text-xs pt-1 border-t border-stone-200">
+                <span className="text-stone-600 font-medium">{t.paidNow}:</span>
+                <span className="font-bold font-mono text-cyan-700">
+                  {formatCurrency(transaction.paidAmount, currency, lang)}
+                </span>
+              </div>
 
               {isQuotation ? (
                 <div className="p-3 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-950 text-xs space-y-1.5">
@@ -938,26 +926,28 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
                 </>
               ) : (
                 <>
-                  {(isSale || isSupply) && (
+                  {(isSale || isSupply) && remainingAmount > 0 && (
                     <div className="flex items-center justify-between text-xs pt-1 border-t border-stone-300">
                       <span className="font-bold text-rose-700">{t.remainingDebtDelta}:</span>
                       <span className="font-black font-mono text-rose-700">
-                        +{formatCurrency(transaction.totalAmount - transaction.paidAmount, currency, lang)}
+                        +{formatCurrency(remainingAmount, currency, lang)}
                       </span>
                     </div>
                   )}
 
-                  {/* Net Balance Carried Forward */}
-                  <div className="flex items-center justify-between text-xs pt-1 border-t border-stone-300 bg-white p-2 rounded-lg border">
-                    <span className="font-bold text-stone-800">{isRtl ? 'الرصيد التراكمي للحساب:' : 'Carried Balance:'}</span>
-                    <span className="font-black font-mono text-stone-900">
-                      {formatCurrency(party.currentBalance, currency, lang)}
-                    </span>
-                  </div>
+                  {/* Net Balance Carried Forward (for registered accounts) */}
+                  {!party.isSystemWalkIn && (
+                    <div className="flex items-center justify-between text-xs pt-1 border-t border-stone-300 bg-white p-2 rounded-lg border">
+                      <span className="font-bold text-stone-800">{isRtl ? 'الرصيد التراكمي للحساب:' : 'Carried Balance:'}</span>
+                      <span className="font-black font-mono text-stone-900">
+                        {formatCurrency(party.currentBalance, currency, lang)}
+                      </span>
+                    </div>
+                  )}
 
                   {/* Visual Debt / Payment Status Badge for Low-literacy Users */}
                   <div className="pt-1">
-                    {transaction.totalAmount <= transaction.paidAmount ? (
+                    {isFullySettled ? (
                       <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between text-emerald-800">
                         <span className="text-xs font-black flex items-center gap-1.5">
                           <CheckCircle className="w-4 h-4 text-emerald-600" />
@@ -1009,11 +999,9 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
                 </div>
               )}
 
-              {!isQuotation && (
-                <p className="text-center font-medium text-stone-700 pt-1">
-                  {profile.invoiceFooterNote || t.thankYouNote}
-                </p>
-              )}
+              <p className="text-center font-medium text-stone-700 pt-1">
+                {profile.invoiceFooterNote || t.thankYouNote}
+              </p>
             </div>
           </div>
         </div>
@@ -1216,7 +1204,7 @@ export const InvoicePdfModal: React.FC<InvoicePdfModalProps> = ({
                   if (modificationStatus.allowed) {
                     onEditInvoice(transaction);
                   } else {
-                    alert(modificationStatus.reason);
+                    setWhatsAppNotice({ text: modificationStatus.reason || '' });
                   }
                 }}
                 className={`flex items-center gap-1.5 px-3 py-2.5 rounded-xl font-bold border transition-colors min-h-[40px] ${

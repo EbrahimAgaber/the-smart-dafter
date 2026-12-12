@@ -1,7 +1,15 @@
 import React, { useState } from 'react';
-import { Smartphone, Monitor, Globe, QrCode } from 'lucide-react';
-import { Language } from '../types';
-import { useSecretMultiTap } from '../hooks/useSecretMultiTap';
+import {
+  Globe,
+  QrCode,
+  LayoutDashboard,
+  Users,
+  Package,
+  Settings,
+  Plus,
+} from 'lucide-react';
+import { ActiveTab, Language } from '../types';
+import { getTranslation } from '../i18n/translations';
 
 interface MobileFrameProps {
   children: React.ReactNode;
@@ -9,7 +17,13 @@ interface MobileFrameProps {
   lang: Language;
   onToggleLang: () => void;
   onOpenPhonePairing?: () => void;
-  onOpenKeyGenerator?: () => void;
+  activeTab?: ActiveTab;
+  onSelectTab?: (tab: ActiveTab) => void;
+  receivablesCount?: number;
+  businessName?: string;
+  businessLogo?: string;
+  onQuickNewSale?: () => void;
+  showNavigation?: boolean;
 }
 
 export const MobileFrame: React.FC<MobileFrameProps> = ({
@@ -18,106 +32,222 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
   lang,
   onToggleLang,
   onOpenPhonePairing,
-  onOpenKeyGenerator,
+  activeTab = 'dashboard',
+  onSelectTab,
+  receivablesCount = 0,
+  businessName,
+  businessLogo,
+  onQuickNewSale,
+  showNavigation = true,
 }) => {
-  const [isMobileChassis, setIsMobileChassis] = useState(false);
-  const handleSecretOwnerTap = useSecretMultiTap(() => {
-    onOpenKeyGenerator?.();
-  }, 5);
+  // Default responsive full-viewport layout across desktop, tablet, and mobile
+  const [isMobileChassis] = useState(false);
+  const t = getTranslation(lang);
+  const isRtl = lang === 'ar';
+
+  const navItems: { id: ActiveTab; label: string; icon: React.ReactNode; count?: number }[] = [
+    {
+      id: 'dashboard',
+      label: t.navDashboard,
+      icon: <LayoutDashboard className="w-[18px] h-[18px]" />,
+    },
+    {
+      id: 'parties',
+      label: t.navParties,
+      icon: <Users className="w-[18px] h-[18px]" />,
+      count: receivablesCount > 0 ? receivablesCount : undefined,
+    },
+    {
+      id: 'products',
+      label: t.navProducts,
+      icon: <Package className="w-[18px] h-[18px]" />,
+    },
+    {
+      id: 'settings',
+      label: t.navSettings,
+      icon: <Settings className="w-[18px] h-[18px]" />,
+    },
+  ];
 
   return (
     <div
       id="app-mobile-root"
-      dir={lang === 'ar' ? 'rtl' : 'ltr'}
-      className="min-h-screen min-h-[100dvh] bg-[#F8FAFC] md:bg-slate-100 text-slate-900 flex flex-col items-center justify-start p-0 md:p-6 select-none overflow-x-hidden"
+      dir={isRtl ? 'rtl' : 'ltr'}
+      className="min-h-screen min-h-[100dvh] w-full bg-[#F8FAFC] text-slate-900 flex flex-col lg:flex-row overflow-x-hidden"
       style={{
-        fontFamily: lang === 'ar' ? 'var(--font-cairo), system-ui' : 'var(--font-inter), system-ui',
+        fontFamily: isRtl
+          ? 'var(--font-cairo), system-ui, sans-serif'
+          : 'var(--font-jakarta), system-ui, sans-serif',
       }}
     >
-      {/* Top Device & Language Floating Control Strip */}
-      <header
-        id="top-control-bar"
-        className={`no-print w-full mb-4 px-5 py-2.5 hidden md:flex items-center justify-between text-xs text-slate-600 bg-white/80 backdrop-blur-md rounded-2xl border border-slate-200 shadow-sm transition-all duration-300 ${
-          isMobileChassis ? 'max-w-[440px]' : 'max-w-5xl lg:max-w-6xl'
-        }`}
-      >
-        <div className="flex items-center gap-2.5">
-          <div className="w-2 h-2 rounded-full bg-cyan-500 animate-pulse" />
-          <span className="font-semibold text-slate-800">
-            {lang === 'ar' ? 'الدفتر الذكي' : 'Daftar Smart'}
-          </span>
-          <button
-            id="secret-owner-topbar-badge"
-            type="button"
-            onClick={handleSecretOwnerTap}
-            className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-cyan-50 text-cyan-700 border border-cyan-200 active:scale-95 transition-transform select-none"
-          >
-            PRO v2.0
-          </button>
-        </div>
+      {/* Desktop Permanent Sidebar Navigation (lg: 1024px+) */}
+      {showNavigation && onSelectTab && !isMobileChassis && (
+        <aside
+          id="desktop-sidebar"
+          className="no-print hidden lg:flex lg:flex-col lg:w-64 xl:w-68 shrink-0 bg-white border-e border-slate-200/80 h-screen sticky top-0 z-30"
+        >
+          {/* Brand Header */}
+          <div className="px-5 h-16 flex items-center gap-3 border-b border-slate-100 shrink-0">
+            <div className="w-9 h-9 rounded-xl bg-cyan-700 text-white flex items-center justify-center font-bold text-base overflow-hidden shrink-0">
+              {businessLogo ? (
+                <img
+                  src={businessLogo}
+                  alt={businessName || t.appName}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <span>{(businessName || t.appName).charAt(0)}</span>
+              )}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-bold text-slate-900 truncate whitespace-nowrap">
+                {businessName || t.appName}
+              </div>
+              <div className="text-[11px] text-slate-500 truncate">
+                {t.appName}
+              </div>
+            </div>
+          </div>
 
-        <div className="flex items-center gap-2">
-          {onOpenPhonePairing && (
-            <button
-              id="btn-open-phone-pairing"
-              onClick={onOpenPhonePairing}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-50 hover:bg-cyan-100 text-cyan-700 transition-colors border border-cyan-200/50"
-            >
-              <QrCode className="w-3.5 h-3.5" />
-              <span className="font-bold">{lang === 'ar' ? 'اختبار على الهاتف' : 'Test on Phone'}</span>
-            </button>
+          {/* Primary Action CTA */}
+          {onQuickNewSale && (
+            <div className="px-4 pt-5 pb-2">
+              <button
+                type="button"
+                onClick={onQuickNewSale}
+                className="w-full min-h-[42px] px-4 py-2.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 active:scale-[0.98] text-white text-xs font-bold transition-all flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+              >
+                <Plus className="w-4 h-4 shrink-0" />
+                <span>{t.newSale}</span>
+              </button>
+            </div>
           )}
 
-          <button
-            id="btn-toggle-lang"
-            onClick={onToggleLang}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 transition-colors border border-slate-200"
-          >
-            <Globe className="w-3.5 h-3.5 text-amber-500" />
-            <span className="font-bold">{lang === 'ar' ? 'English' : 'العربية'}</span>
-          </button>
+          {/* Navigation Links */}
+          <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto" aria-label="Main Navigation">
+            {navItems.map((item) => {
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  id={`sidebar-tab-${item.id}`}
+                  onClick={() => onSelectTab(item.id)}
+                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                    isActive
+                      ? 'bg-cyan-50/90 text-cyan-800'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-3 min-w-0">
+                    <span className={isActive ? 'text-cyan-700' : 'text-slate-400'}>
+                      {item.icon}
+                    </span>
+                    <span className="truncate whitespace-nowrap">{item.label}</span>
+                  </span>
+                  {item.count !== undefined && (
+                    <span className="text-xs font-mono tabular-nums font-bold text-rose-600">
+                      {item.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
 
-          <button
-            id="btn-toggle-chassis"
-            onClick={() => setIsMobileChassis(!isMobileChassis)}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 transition-colors border border-slate-200"
-            title={lang === 'ar' ? 'التبديل بين إطار الهاتف والعرض الكامل' : 'Toggle between phone frame and full responsive view'}
-          >
-            {isMobileChassis ? (
-              <>
-                <Monitor className="w-3.5 h-3.5" />
-                <span>{lang === 'ar' ? 'العرض الواسع (سطح المكتب)' : 'Wide View (Desktop)'}</span>
-              </>
-            ) : (
-              <>
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>{lang === 'ar' ? 'معاينة إطار الهاتف' : 'Phone Simulator'}</span>
-              </>
+          {/* Bottom Utility Controls */}
+          <div className="p-3 border-t border-slate-100 space-y-1 shrink-0">
+            {onOpenPhonePairing && (
+              <button
+                type="button"
+                id="btn-open-phone-pairing"
+                onClick={onOpenPhonePairing}
+                className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors flex items-center gap-2.5 cursor-pointer"
+              >
+                <QrCode className="w-4 h-4 text-slate-400 shrink-0" />
+                <span className="truncate">{isRtl ? 'ربط الجوال (QR)' : 'Pair Mobile (QR)'}</span>
+              </button>
             )}
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              id="btn-toggle-lang"
+              onClick={onToggleLang}
+              className="w-full min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors flex items-center gap-2.5 cursor-pointer"
+            >
+              <Globe className="w-4 h-4 text-cyan-600 shrink-0" />
+              <span>{isRtl ? 'English' : 'العربية'}</span>
+            </button>
+          </div>
+        </aside>
+      )}
 
-      {/* Main Container: Native full-screen on mobile, chassis or expanded view on desktop */}
+      {/* Main Content Shell */}
       <main
         id="phone-wrapper"
-        className={`w-full transition-all duration-300 relative flex flex-col bg-[#F8FAFC] shadow-2xl print:max-w-none print:h-auto print:min-h-0 print:border-none print:shadow-none print:rounded-none print:bg-white print:m-0 print:p-0 ${
-          isMobileChassis
-            ? 'h-[100dvh] md:h-[92vh] md:min-h-[860px] max-w-full md:max-w-[440px] md:rounded-[48px] md:border-[12px] md:border-black md:ring-1 md:ring-slate-300 overflow-hidden shadow-slate-300/50'
-            : 'h-[100dvh] md:min-h-[880px] md:h-auto max-w-full md:max-w-5xl lg:max-w-6xl md:rounded-3xl md:border md:border-slate-200 overflow-hidden shadow-slate-200/50'
-        }`}
+        className="flex-1 min-w-0 flex flex-col min-h-screen min-h-[100dvh] bg-[#F8FAFC] print:bg-white print:min-h-0"
       >
-        {/* Scrollable Mobile View Content Area */}
+        {/* Compact Mobile & Tablet Top App Bar (< lg only) */}
+        {showNavigation && (
+          <header
+            id="top-control-bar"
+            className="no-print lg:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 flex items-center justify-between gap-3 shrink-0"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-cyan-700 text-white flex items-center justify-center font-bold text-sm overflow-hidden shrink-0">
+                {businessLogo ? (
+                  <img
+                    src={businessLogo}
+                    alt={businessName || t.appName}
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <span>{(businessName || t.appName).charAt(0)}</span>
+                )}
+              </div>
+              <span className="text-sm font-bold text-slate-900 truncate whitespace-nowrap">
+                {businessName || t.appName}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleLang}
+                aria-label={isRtl ? 'Switch to English' : 'التبديل إلى العربية'}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Globe className="w-3.5 h-3.5 text-cyan-700" />
+                <span>{isRtl ? 'EN' : 'عربي'}</span>
+              </button>
+
+              {onQuickNewSale && (
+                <button
+                  type="button"
+                  onClick={onQuickNewSale}
+                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 active:scale-95 text-white text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'فاتورة' : 'Sale'}</span>
+                </button>
+              )}
+            </div>
+          </header>
+        )}
+
+        {/* Scrollable Primary Viewport */}
         <div
           id="mobile-content-area"
-          className="flex-1 flex flex-col overflow-y-auto overflow-x-hidden relative pt-[env(safe-area-inset-top,0.5rem)] md:pt-2 pb-6 print:pt-0 print:pb-0 scroll-smooth bg-[#F8FAFC] print:bg-white"
+          className="flex-1 w-full max-w-5xl lg:max-w-6xl mx-auto pb-24 lg:pb-10 print:max-w-none print:pb-0"
         >
           {children}
         </div>
 
-        {/* Permanently Pinned Bottom Navigation Bar */}
+        {/* Mobile & Tablet Fixed Bottom Navigation (< lg only) */}
         {bottomBar && (
-          <div id="mobile-bottom-bar-wrapper" className="shrink-0 w-full z-30">
+          <div
+            id="mobile-bottom-bar-wrapper"
+            className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30"
+          >
             {bottomBar}
           </div>
         )}

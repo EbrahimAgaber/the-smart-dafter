@@ -3,11 +3,13 @@ import { AnimatePresence } from 'motion/react';
 import {
   ActiveTab,
   BusinessProfile,
+  DailyClosingSession,
   Language,
   LineItem,
   Party,
   PaymentMethod,
   Product,
+  SettlementMode,
   Transaction,
   TransactionType,
 } from './types';
@@ -43,6 +45,9 @@ const SecurityGuardModal = lazy(() =>
 const AdminKeyGeneratorModal = lazy(() =>
   import('./components/AdminKeyGeneratorModal').then((m) => ({ default: m.AdminKeyGeneratorModal }))
 );
+const DailyClosingModal = lazy(() =>
+  import('./components/DailyClosingModal').then((m) => ({ default: m.DailyClosingModal }))
+);
 import { ActivationGateView } from './components/ActivationGateView';
 import { checkCanCreateInvoice, getLicenseStatus, LicenseStatus } from './utils/licenseManager';
 
@@ -57,7 +62,8 @@ type ModalType =
   | 'phone-pairing'
   | 'store-setup'
   | 'security-guard'
-  | 'admin-keygen';
+  | 'admin-keygen'
+  | 'daily-closing';
 
 const ModalLoadingSpinner: React.FC<{ lang: Language }> = ({ lang }) => (
   <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
@@ -79,8 +85,12 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [parties, setParties] = useState<Party[]>(() => store.getParties());
+  const [allParties, setAllParties] = useState<Party[]>(() => store.getParties(true));
   const [products, setProducts] = useState<Product[]>(() => store.getProducts());
   const [transactions, setTransactions] = useState<Transaction[]>(() => store.getTransactions());
+  const [closingSessions, setClosingSessions] = useState<DailyClosingSession[]>(() =>
+    store.getDailyClosingSessions()
+  );
   const [profile, setProfile] = useState<BusinessProfile>(() => store.getProfile());
   const [metrics, setMetrics] = useState(() => store.getDashboardMetrics());
 
@@ -97,8 +107,10 @@ export default function App() {
   // Modals state
   const [activeModal, setActiveModal] = useState<ModalType>(null);
   const [modalParty, setModalParty] = useState<Party | null>(null);
+  const [initialSettlementMode, setInitialSettlementMode] = useState<SettlementMode>('CASH');
   const [activeTxForPdf, setActiveTxForPdf] = useState<Transaction | null>(null);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
+  const [appNotice, setAppNotice] = useState<string | null>(null);
 
   // Sync HTML dir and lang
   useEffect(() => {
@@ -145,8 +157,10 @@ export default function App() {
   // Refresh local state from store and license manager
   const refreshStoreData = useCallback(() => {
     setParties(store.getParties());
+    setAllParties(store.getParties(true));
     setProducts(store.getProducts());
     setTransactions(store.getTransactions());
+    setClosingSessions(store.getDailyClosingSessions());
     setProfile(store.getProfile());
     setMetrics(store.getDashboardMetrics());
     setLicenseStatus(getLicenseStatus());
@@ -170,7 +184,11 @@ export default function App() {
   // Transaction submission handler
   const handleCreateTransaction = (txData: {
     partyId: string;
+    useWalkIn?: boolean;
+    walkInName?: string;
+    targetPartyType?: 'CUSTOMER' | 'DISTRIBUTOR';
     type: TransactionType;
+    settlementMode?: SettlementMode;
     items: LineItem[];
     subtotalBeforeTax?: number;
     discountAmount?: number;
@@ -180,10 +198,9 @@ export default function App() {
     paidAmount: number;
     remainingBalanceDelta: number;
     notes: string;
-    paymentMethod?: 'CASH' | 'BANK_TRANSFER' | 'CHEQUE';
+    paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'CHEQUE';
     customerPhone?: string;
     autoSendWhatsApp?: boolean;
-    sharePreference?: 'PREVIEW' | 'SEND_PDF' | 'SEND_TEXT' | 'SAVE_ONLY';
     dueDate?: string;
     supplierInvoiceAttachment?: string;
     quotationValidityDays?: number;
@@ -194,50 +211,57 @@ export default function App() {
       return;
     }
 
-    // If customer phone was entered or updated in the invoice, update customer profile
-    if (txData.customerPhone) {
-      const existingParty = store.getPartyById(txData.partyId);
-      if (existingParty && existingParty.phone !== txData.customerPhone) {
+    // Resolve walk-in cash party automatically when no named account is needed
+    let resolvedPartyId = txData.partyId;
+    const isWalkIn = Boolean(txData.useWalkIn || txData.partyId === '__WALK_IN__');
+    if (isWalkIn) {
+      const walkInRole =
+        txData.targetPartyType ||
+        (txData.type === 'SUPPLY_CASH' || txData.type === 'SUPPLY_CREDIT'
+          ? 'DISTRIBUTOR'
+          : 'CUSTOMER');
+      const walkInParty = store.getOrCreateWalkInParty(walkInRole, lang);
+      resolvedPartyId = walkInParty.id;
+    }
+
+    // If customer phone was entered or updated on a named account, persist it to their profile
+    if (txData.customerPhone && !isWalkIn) {
+      const existingParty = store.getPartyById(resolvedPartyId);
+      if (existingParty && !existingParty.isSystemWalkIn && existingParty.phone !== txData.customerPhone) {
         store.updateParty(existingParty.id, { phone: txData.customerPhone });
       }
     }
 
-    const newTx = store.addTransaction(txData);
+    const newTx = store.addTransaction({
+      ...txData,
+      partyId: resolvedPartyId,
+      date: new Date().toISOString(),
+    });
     refreshStoreData();
     setActiveModal(null);
 
-    const sharePref = txData.sharePreference || (txData.autoSendWhatsApp ? 'SEND_TEXT' : 'PREVIEW');
-
     // Prompt receipt / invoice PDF for immediate view or WhatsApp sharing
-    const party = store.getPartyById(txData.partyId);
+    const party = store.getPartyById(resolvedPartyId);
     if (party) {
-      // Auto-persist customer phone number to party profile if entered or updated
-      if (txData.customerPhone && txData.customerPhone.trim() !== (party.phone || '').trim()) {
-        store.updateParty({
-          ...party,
-          phone: txData.customerPhone.trim(),
-        });
-        refreshStoreData();
-      }
+      const effectiveParty: Party = newTx.walkInName
+        ? { ...party, name: newTx.walkInName, phone: txData.customerPhone || party.phone }
+        : txData.customerPhone && party.isSystemWalkIn
+        ? { ...party, phone: txData.customerPhone }
+        : party;
 
-      // If user chose to save only, do not open WhatsApp or preview
-      if (sharePref === 'SAVE_ONLY') {
-        return;
-      }
-
-      // Direct WhatsApp text dispatch only if user explicitly selected SEND_TEXT
-      if (sharePref === 'SEND_TEXT') {
-        const phoneToUse = txData.customerPhone || party.phone;
+      // Direct WhatsApp dispatch if autoSendWhatsApp was requested
+      if (txData.autoSendWhatsApp) {
+        const phoneToUse = txData.customerPhone || effectiveParty.phone;
         const cleanPhone = sanitizePhoneNumber(phoneToUse);
         if (cleanPhone) {
-          const msg = buildWhatsAppMessage(party, newTx, profile, lang);
+          const msg = buildWhatsAppMessage(effectiveParty, newTx, profile, lang);
           const url = `https://wa.me/${cleanPhone}?text=${msg}`;
           openExternalUrl(url);
         }
       }
 
       setActiveTxForPdf(newTx);
-      setModalParty(party);
+      setModalParty(effectiveParty);
       setActiveModal('invoice-pdf');
     }
   };
@@ -252,7 +276,13 @@ export default function App() {
   const handleEditInvoice = (tx: Transaction) => {
     const check = store.canModifyInvoice(tx);
     if (!check.allowed) {
-      alert(check.reason || (lang === 'ar' ? 'انتهت مهلة تعديل الفاتورة (مسموح خلال 5 أيام فقط)' : 'Invoice cannot be modified'));
+      setAppNotice(
+        check.reason ||
+          (lang === 'ar'
+            ? 'انتهت مهلة تعديل الفاتورة (مسموح خلال 5 أيام فقط)'
+            : 'Invoice modification period expired (5-day limit)')
+      );
+      setTimeout(() => setAppNotice(null), 5000);
       return;
     }
     setEditingTransaction(tx);
@@ -260,33 +290,56 @@ export default function App() {
     if (party) {
       setModalParty(party);
     }
-    setActiveModal(tx.type === 'SUPPLY_CREDIT' ? 'invoice-supply' : 'invoice-sale');
+    setActiveModal(
+      tx.type === 'SUPPLY_CREDIT' || tx.type === 'SUPPLY_CASH' ? 'invoice-supply' : 'invoice-sale'
+    );
   };
 
   const handleUpdateTransaction = (txId: string, updatedData: any) => {
     try {
-      const updatedTx = store.updateTransaction(txId, updatedData);
+      let resolvedPartyId = updatedData.partyId;
+      const isWalkIn = Boolean(updatedData.useWalkIn || updatedData.partyId === '__WALK_IN__');
+      if (isWalkIn) {
+        const walkInRole =
+          updatedData.targetPartyType ||
+          (updatedData.type === 'SUPPLY_CASH' || updatedData.type === 'SUPPLY_CREDIT'
+            ? 'DISTRIBUTOR'
+            : 'CUSTOMER');
+        const walkInParty = store.getOrCreateWalkInParty(walkInRole, lang);
+        resolvedPartyId = walkInParty.id;
+      }
+
+      const updatedTx = store.updateTransaction(txId, {
+        ...updatedData,
+        partyId: resolvedPartyId,
+      });
       refreshStoreData();
       setEditingTransaction(null);
       setActiveModal(null);
 
       const party = store.getPartyById(updatedTx.partyId);
       if (party) {
-        // Auto-persist customer phone number to party profile if entered or updated
-        if (updatedData.customerPhone && updatedData.customerPhone.trim() !== (party.phone || '').trim()) {
+        if (!party.isSystemWalkIn && updatedData.customerPhone && updatedData.customerPhone.trim() !== (party.phone || '').trim()) {
           store.updateParty(party.id, {
             phone: updatedData.customerPhone.trim(),
           });
           refreshStoreData();
         }
 
+        const effectiveParty: Party = updatedTx.walkInName
+          ? { ...party, name: updatedTx.walkInName }
+          : party;
+
         setActiveTxForPdf(updatedTx);
-        setModalParty(party);
+        setModalParty(effectiveParty);
         setActiveModal('invoice-pdf');
       }
     } catch (err: any) {
       console.error('Failed to update invoice:', err);
-      alert(err?.message || (lang === 'ar' ? 'فشل حفظ تعديل الفاتورة' : 'Failed to update invoice'));
+      setAppNotice(
+        err?.message || (lang === 'ar' ? 'فشل حفظ تعديل الفاتورة' : 'Failed to update invoice')
+      );
+      setTimeout(() => setAppNotice(null), 5000);
     }
   };
 
@@ -307,20 +360,24 @@ export default function App() {
   };
 
   // Gatekeepers for Invoice / Receipt / Voucher Creation via Security Guard
-  const handleOpenSaleModal = (party?: Party | null) => {
+  const handleOpenSaleModal = (party?: Party | null, mode: SettlementMode = 'CASH') => {
     if (!checkCanCreateInvoice()) {
       setActiveModal('security-guard');
       return;
     }
+    setEditingTransaction(null);
+    setInitialSettlementMode(mode);
     setModalParty(party || null);
     setActiveModal('invoice-sale');
   };
 
-  const handleOpenSupplyModal = (party?: Party | null) => {
+  const handleOpenSupplyModal = (party?: Party | null, mode: SettlementMode = 'CASH') => {
     if (!checkCanCreateInvoice()) {
       setActiveModal('security-guard');
       return;
     }
+    setEditingTransaction(null);
+    setInitialSettlementMode(mode);
     setModalParty(party || null);
     setActiveModal('invoice-supply');
   };
@@ -470,7 +527,16 @@ export default function App() {
       lang={lang}
       onToggleLang={handleToggleLang}
       onOpenPhonePairing={() => setActiveModal('phone-pairing')}
-      onOpenKeyGenerator={() => setActiveModal('admin-keygen')}
+      activeTab={activeTab}
+      onSelectTab={(tab) => {
+        setSelectedPartyForLedger(null);
+        setActiveTab(tab);
+      }}
+      receivablesCount={activeDebtorsCount}
+      businessName={profile.name}
+      businessLogo={profile.logoBase64}
+      onQuickNewSale={licenseStatus.isActive ? () => handleOpenSaleModal(null) : undefined}
+      showNavigation={licenseStatus.isActive}
       bottomBar={
         !licenseStatus.isActive ? undefined : (
           <BottomNavigation
@@ -491,6 +557,22 @@ export default function App() {
           lang={lang}
           onOpenPhonePairing={() => setActiveModal('phone-pairing')}
         />
+      )}
+
+      {/* Inline Non-Blocking App Notice */}
+      {appNotice && (
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-3">
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold flex items-center justify-between gap-2">
+            <span>{appNotice}</span>
+            <button
+              type="button"
+              onClick={() => setAppNotice(null)}
+              className="px-2 py-1 text-amber-700 hover:text-amber-900 font-bold"
+            >
+              ×
+            </button>
+          </div>
+        </div>
       )}
 
       {/* View routing depending on activeTab, dedicated ledger view, or activation gate */}
@@ -521,9 +603,9 @@ export default function App() {
           }}
           onOpenNewSale={() => {
             if (selectedPartyForLedger.type === 'CUSTOMER') {
-              handleOpenSaleModal(selectedPartyForLedger);
+              handleOpenSaleModal(selectedPartyForLedger, 'CREDIT');
             } else {
-              handleOpenSupplyModal(selectedPartyForLedger);
+              handleOpenSupplyModal(selectedPartyForLedger, 'CREDIT');
             }
           }}
           onOpenStatementPdf={() => {
@@ -540,19 +622,22 @@ export default function App() {
       ) : activeTab === 'dashboard' ? (
         <DashboardView
           metrics={metrics}
-          parties={parties}
+          parties={allParties}
           recentTransactions={transactions}
           profile={profile}
           lang={lang}
-          onOpenNewSale={() => handleOpenSaleModal(null)}
+          onOpenNewSale={() => handleOpenSaleModal(null, 'CASH')}
+          onOpenCreditSale={() => handleOpenSaleModal(null, 'CREDIT')}
           onOpenReceivePayment={() => handleOpenReceiptModal(null)}
-          onOpenNewSupply={() => handleOpenSupplyModal(null)}
+          onOpenNewSupply={() => handleOpenSupplyModal(null, 'CASH')}
           onOpenPayDistributor={() => handleOpenVoucherModal(null)}
+          onOpenDailyClosing={() => setActiveModal('daily-closing')}
           onSelectTransaction={(tx) => {
             const p = store.getPartyById(tx.partyId);
             if (p) {
+              const effectiveParty: Party = tx.walkInName ? { ...p, name: tx.walkInName } : p;
               setActiveTxForPdf(tx);
-              setModalParty(p);
+              setModalParty(effectiveParty);
               setActiveModal('invoice-pdf');
             }
           }}
@@ -562,7 +647,6 @@ export default function App() {
             setSelectedRegionFilter(cleanRegion);
             setActiveTab('parties');
           }}
-          onOpenKeyGenerator={() => setActiveModal('admin-keygen')}
         />
       ) : activeTab === 'parties' ? (
         <PartyDirectoryView
@@ -580,9 +664,9 @@ export default function App() {
           }}
           onOpenNewSaleForParty={(party) => {
             if (party.type === 'CUSTOMER') {
-              handleOpenSaleModal(party);
+              handleOpenSaleModal(party, 'CREDIT');
             } else {
-              handleOpenSupplyModal(party);
+              handleOpenSupplyModal(party, 'CREDIT');
             }
           }}
           onAddParty={handleAddParty}
@@ -616,12 +700,13 @@ export default function App() {
 
       {/* Modals with AnimatePresence */}
       <AnimatePresence>
-        {/* Modal: Fast POS / Credit Sale */}
+        {/* Modal: Dynamic POS / Cash / Partial / Credit Sale */}
         {activeModal === 'invoice-sale' && (
           <InvoiceCreatorModal
             key="modal-invoice-sale"
-            type="SALE_CREDIT"
-            parties={parties}
+            type={initialSettlementMode === 'CASH' ? 'SALE_CASH' : 'SALE_CREDIT'}
+            initialSettlementMode={initialSettlementMode}
+            parties={allParties}
             products={products}
             profile={profile}
             lang={lang}
@@ -638,12 +723,13 @@ export default function App() {
           />
         )}
 
-        {/* Modal: Fast POS / Supply Intake */}
+        {/* Modal: Dynamic Cash / Partial / Credit Supply Intake */}
         {activeModal === 'invoice-supply' && (
           <InvoiceCreatorModal
             key="modal-invoice-supply"
-            type="SUPPLY_CREDIT"
-            parties={parties}
+            type={initialSettlementMode === 'CASH' ? 'SUPPLY_CASH' : 'SUPPLY_CREDIT'}
+            initialSettlementMode={initialSettlementMode}
+            parties={allParties}
             products={products}
             profile={profile}
             lang={lang}
@@ -759,7 +845,6 @@ export default function App() {
                 setLicenseStatus(status);
                 refreshStoreData();
               }}
-              onOpenKeyGenerator={() => setActiveModal('admin-keygen')}
             />
           </Suspense>
         )}
@@ -775,6 +860,24 @@ export default function App() {
                 setLicenseStatus(status);
                 refreshStoreData();
               }}
+            />
+          </Suspense>
+        )}
+
+        {/* Modal: Daily Cash Register Closing (Z-Report) */}
+        {activeModal === 'daily-closing' && (
+          <Suspense fallback={<ModalLoadingSpinner lang={lang} />}>
+            <DailyClosingModal
+              key="modal-daily-closing"
+              profile={profile}
+              lang={lang}
+              transactions={transactions}
+              closingSessions={closingSessions}
+              onSaveSession={(session) => {
+                store.saveDailyClosingSession(session);
+                refreshStoreData();
+              }}
+              onClose={() => setActiveModal(null)}
             />
           </Suspense>
         )}

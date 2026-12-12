@@ -60,10 +60,27 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
     );
   }, [transactions, todayStr]);
 
-  // Calculations
+  // Calculations (include both SALE_CASH and upfront cash on SALE_CREDIT; same for SUPPLY_CASH/SUPPLY_CREDIT)
   const cashSales = useMemo(() => {
     return todaysTx
-      .filter((tx) => tx.type === 'SALE_CREDIT' && (tx.paymentMethod === 'CASH' || !tx.paymentMethod) && tx.paidAmount > 0)
+      .filter(
+        (tx) =>
+          (tx.type === 'SALE_CASH' || tx.type === 'SALE_CREDIT') &&
+          (tx.paymentMethod === 'CASH' || !tx.paymentMethod) &&
+          tx.paidAmount > 0
+      )
+      .reduce((sum, tx) => sum + tx.paidAmount, 0);
+  }, [todaysTx]);
+
+  const nonCashSales = useMemo(() => {
+    return todaysTx
+      .filter(
+        (tx) =>
+          (tx.type === 'SALE_CASH' || tx.type === 'SALE_CREDIT') &&
+          tx.paymentMethod &&
+          tx.paymentMethod !== 'CASH' &&
+          tx.paidAmount > 0
+      )
       .reduce((sum, tx) => sum + tx.paidAmount, 0);
   }, [todaysTx]);
 
@@ -75,7 +92,12 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
 
   const cashPaidOut = useMemo(() => {
     return todaysTx
-      .filter((tx) => (tx.type === 'PAYMENT_PAID' || tx.type === 'SUPPLY_CREDIT') && (tx.paymentMethod === 'CASH' || !tx.paymentMethod) && tx.paidAmount > 0)
+      .filter(
+        (tx) =>
+          (tx.type === 'PAYMENT_PAID' || tx.type === 'SUPPLY_CREDIT' || tx.type === 'SUPPLY_CASH') &&
+          (tx.paymentMethod === 'CASH' || !tx.paymentMethod) &&
+          tx.paidAmount > 0
+      )
       .reduce((sum, tx) => sum + tx.paidAmount, 0);
   }, [todaysTx]);
 
@@ -253,11 +275,22 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
                 {/* 5. Total Expected Drawer Cash */}
                 <div className="p-3.5 bg-slate-50 flex items-center justify-between rounded-b-2xl">
                   <span className="font-bold text-slate-900">{t.expectedCash}</span>
-                  <span className="font-mono font-black text-base text-slate-900">
+                  <span className="font-mono tabular-nums font-black text-base text-slate-900">
                     {formatCurrency(expectedCash, currency, lang)}
                   </span>
                 </div>
               </div>
+
+              {nonCashSales > 0 && (
+                <div className="px-3.5 py-2.5 bg-cyan-50/70 rounded-xl border border-cyan-200/80 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-cyan-900">
+                    {isRtl ? 'مبيعات التحويل البنكي والشيكات اليوم (خارج الدرج):' : 'Bank transfer & cheque sales today (non-drawer):'}
+                  </span>
+                  <span className="font-mono tabular-nums font-bold text-cyan-800">
+                    {formatCurrency(nonCashSales, currency, lang)}
+                  </span>
+                </div>
+              )}
 
               {/* Physical Cash Counted Input */}
               <div className="p-4 bg-emerald-50/70 rounded-2xl border border-emerald-200 space-y-2">

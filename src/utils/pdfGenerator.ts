@@ -1,7 +1,7 @@
 import { jsPDF } from 'jspdf';
-import { BusinessProfile, Transaction, Party, Language } from '../types';
+import { BusinessProfile, Transaction, Party, Product, Language } from '../types';
 import { formatCurrency, formatDate, sanitizePhoneNumber } from './formatters';
-import { getDocumentNaming } from './messageEngine';
+import { getDocumentNaming, isSaleType, isSupplyType } from './messageEngine';
 import { verifyPdfBlobIntegrity, formatBlobSize, type PdfIntegrityResult, type IntegrityCheckStatus } from './pdfIntegrity';
 
 export interface PdfExportResult {
@@ -29,6 +29,14 @@ export interface GenerateStatementPdfOptions {
   startDate?: string;
   endDate?: string;
   lang?: Language;
+}
+
+export interface GenerateProductsReportPdfOptions {
+  profile: BusinessProfile;
+  products: Product[];
+  lang?: Language;
+  includeCostAndMargin?: boolean;
+  filterNote?: string;
 }
 
 // ============================================================================
@@ -303,16 +311,16 @@ export async function generateStatementPdf(
 
     if (!tx.isVoided) {
       if (isCustomer) {
-        if (tx.type === 'SALE_CREDIT') {
-          debit = tx.totalAmount - tx.paidAmount;
+        if (isSaleType(tx.type)) {
+          debit = Math.max(0, tx.totalAmount - tx.paidAmount);
           rolling += debit;
         } else if (tx.type === 'PAYMENT_RECEIVED') {
           credit = tx.paidAmount;
           rolling -= credit;
         }
       } else {
-        if (tx.type === 'SUPPLY_CREDIT') {
-          credit = tx.totalAmount - tx.paidAmount;
+        if (isSupplyType(tx.type)) {
+          credit = Math.max(0, tx.totalAmount - tx.paidAmount);
           rolling += credit;
         } else if (tx.type === 'PAYMENT_PAID') {
           debit = tx.paidAmount;
@@ -326,7 +334,11 @@ export async function generateStatementPdf(
 
     let desc = tx.notes;
     if (!desc) {
-      const txNaming = getDocumentNaming(tx.type, lang, Boolean(tx.taxAmount && tx.taxAmount > 0));
+      const txNaming = getDocumentNaming(tx.type, lang, Boolean(tx.taxAmount && tx.taxAmount > 0), {
+        totalAmount: tx.totalAmount,
+        paidAmount: tx.paidAmount,
+        settlementMode: tx.settlementMode,
+      });
       desc = txNaming.shortLabel;
     }
     if (tx.isVoided) {
@@ -746,7 +758,11 @@ async function generateThermal80mmInvoicePdf(
   const { profile, transaction, party, zatcaQrDataUrl, isVatApplied = false, lang = 'ar' } = options;
   const isRtl = lang === 'ar';
   const currency = profile.currency || 'SAR';
-  const naming = getDocumentNaming(transaction.type, lang, isVatApplied);
+  const naming = getDocumentNaming(transaction.type, lang, isVatApplied, {
+    totalAmount: transaction.totalAmount,
+    paidAmount: transaction.paidAmount,
+    settlementMode: transaction.settlementMode,
+  });
   const items = transaction.items || [];
   const totalUnitsSold = items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
 
@@ -1122,7 +1138,11 @@ async function generateMobilePhoneInvoicePdf(
   const { profile, transaction, party, zatcaQrDataUrl, isVatApplied = false, lang = 'ar' } = options;
   const isRtl = lang === 'ar';
   const currency = profile.currency || 'SAR';
-  const naming = getDocumentNaming(transaction.type, lang, isVatApplied);
+  const naming = getDocumentNaming(transaction.type, lang, isVatApplied, {
+    totalAmount: transaction.totalAmount,
+    paidAmount: transaction.paidAmount,
+    settlementMode: transaction.settlementMode,
+  });
   const docTitle = naming.title;
   const items = transaction.items || [];
   const totalUnitsSold = items.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
@@ -1713,7 +1733,11 @@ export async function generateInvoicePdf(
   const { profile, transaction, party, zatcaQrDataUrl, isVatApplied = false, lang = 'ar' } = options;
   const isRtl = lang === 'ar';
   const currency = profile.currency || 'SAR';
-  const naming = getDocumentNaming(transaction.type, lang, isVatApplied);
+  const naming = getDocumentNaming(transaction.type, lang, isVatApplied, {
+    totalAmount: transaction.totalAmount,
+    paidAmount: transaction.paidAmount,
+    settlementMode: transaction.settlementMode,
+  });
   const docTitle = naming.title;
 
   const doc = new jsPDF({
@@ -2357,12 +2381,419 @@ export async function sharePdfFile(
   return shareOrDownloadPdf(res?.doc || null, fileName, title, res?.blob || null);
 }
 
+// ============================================================================
+// Products Catalog A4 Report PDF Generator (Multi-Page Print-Ready A4)
+// ============================================================================
+
+export async function generateProductsReportPdf(
+  options: GenerateProductsReportPdfOptions
+): Promise<jsPDF> {
+  const {
+    profile,
+    products,
+    lang = 'ar',
+    includeCostAndMargin = true,
+    filterNote,
+  } = options;
+  const isRtl = lang === 'ar';
+  const currency = profile.currency || 'SAR';
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  if (typeof document === 'undefined') {
+    doc.text(`Products Report (${products.length} items)`, 14, 20);
+    return doc;
+  }
+
+  if (document.fonts && document.fonts.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // Fallback safely if fonts promise rejects
+    }
+  }
+
+  const logoImg = profile.logoBase64 ? await loadImage(profile.logoBase64) : null;
+
+  // Summary Metrics
+  const totalCount = products.length;
+  const avgSale =
+    totalCount > 0
+      ? products.reduce((sum, p) => sum + (Number(p.defaultSalePrice) || 0), 0) / totalCount
+      : 0;
+  const pricedWithCost = products.filter(
+    (p) => Number(p.defaultCostPrice) > 0 && Number(p.defaultSalePrice) > 0
+  );
+  const avgMarginPct =
+    pricedWithCost.length > 0
+      ? pricedWithCost.reduce((sum, p) => {
+          const margin = ((p.defaultSalePrice - p.defaultCostPrice) / p.defaultSalePrice) * 100;
+          return sum + margin;
+        }, 0) / pricedWithCost.length
+      : 0;
+
+  // Exact 1120px column layouts (internal vs customer price list)
+  const reportCols: ColumnDef[] = includeCostAndMargin
+    ? [
+        { key: 'idx', width: 55, title: '#', align: 'center' },
+        { key: 'name', width: 350, title: isRtl ? 'اسم الصنف / المنتج' : 'Product Name', align: isRtl ? 'right' : 'left' },
+        { key: 'unit', width: 110, title: isRtl ? 'الوحدة' : 'Unit', align: 'center' },
+        { key: 'barcode', width: 185, title: isRtl ? 'الباركود / الرمز' : 'Barcode / SKU', align: 'center' },
+        { key: 'cost', width: 140, title: isRtl ? 'سعر التكلفة' : 'Cost Price', align: 'center' },
+        { key: 'sale', width: 150, title: isRtl ? 'سعر البيع' : 'Sale Price', align: 'center' },
+        { key: 'margin', width: 130, title: isRtl ? 'هامش الربح' : 'Margin', align: 'center' },
+      ]
+    : [
+        { key: 'idx', width: 65, title: '#', align: 'center' },
+        { key: 'name', width: 495, title: isRtl ? 'اسم الصنف / المنتج' : 'Product Name', align: isRtl ? 'right' : 'left' },
+        { key: 'unit', width: 140, title: isRtl ? 'الوحدة' : 'Unit', align: 'center' },
+        { key: 'barcode', width: 220, title: isRtl ? 'الباركود / الرمز' : 'Barcode / SKU', align: 'center' },
+        { key: 'sale', width: 200, title: isRtl ? 'سعر البيع' : 'Sale Price', align: 'center' },
+      ];
+
+  const computedCols = computeColumnBounds(reportCols, A4_MARGIN_X, A4_CONTENT_WIDTH, isRtl);
+
+  const ROW_HEIGHT = 42;
+  const HEADER_HEIGHT = 46;
+  const pages: HTMLCanvasElement[] = [];
+
+  function drawProductsTableHeader(ctx: CanvasRenderingContext2D, y: number) {
+    drawRoundedRect(ctx, A4_MARGIN_X, y, A4_CONTENT_WIDTH, HEADER_HEIGHT, 6, '#0f172a');
+    ctx.save();
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+    ctx.font = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = '#ffffff';
+
+    for (const col of computedCols) {
+      if (col.align === 'center') {
+        ctx.textAlign = 'center';
+        ctx.fillText(col.title, col.center, y + 29);
+      } else if (col.align === 'right') {
+        ctx.textAlign = 'right';
+        ctx.fillText(col.title, col.right - 14, y + 29);
+      } else {
+        ctx.textAlign = 'left';
+        ctx.fillText(col.title, col.left + 14, y + 29);
+      }
+    }
+    ctx.restore();
+  }
+
+  function startNewPage(isFirstPage: boolean): { ctx: CanvasRenderingContext2D; currentY: number } {
+    const { canvas, ctx } = createA4Canvas();
+    pages.push(canvas);
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+    let currentY = 54;
+
+    if (isFirstPage) {
+      ctx.save();
+      let textOffset = 0;
+      if (logoImg) {
+        const lSize = 76;
+        const lX = isRtl ? A4_WIDTH - A4_MARGIN_X - lSize : A4_MARGIN_X;
+        drawRoundedRect(ctx, lX, currentY, lSize, lSize, 10, '#ffffff', '#e2e8f0', 1);
+        ctx.drawImage(logoImg, lX + 4, currentY + 4, lSize - 8, lSize - 8);
+        textOffset = lSize + 18;
+      }
+
+      const brandX = isRtl
+        ? A4_WIDTH - A4_MARGIN_X - textOffset
+        : A4_MARGIN_X + textOffset;
+      ctx.textAlign = isRtl ? 'right' : 'left';
+      ctx.font = 'bold 28px Cairo, "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#0f172a';
+      ctx.fillText(profile.name || (isRtl ? 'الدفتر الذكي' : 'Daftar Smart'), brandX, currentY + 30);
+
+      ctx.font = '14px Cairo, "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#475569';
+      let subY = currentY + 56;
+      if (profile.phone) {
+        ctx.fillText(
+          `${isRtl ? 'هاتف: ' : 'Phone: '}${profile.phone}`,
+          brandX,
+          subY
+        );
+        subY += 22;
+      }
+      if (profile.taxNumber) {
+        ctx.fillText(
+          `${isRtl ? 'الرقم الضريبي: ' : 'VAT No: '}${profile.taxNumber}`,
+          brandX,
+          subY
+        );
+      }
+
+      // Report Title Badge
+      const badgeW = 290;
+      const badgeH = 44;
+      const badgeX = isRtl ? A4_MARGIN_X : A4_WIDTH - A4_MARGIN_X - badgeW;
+      drawRoundedRect(ctx, badgeX, currentY, badgeW, badgeH, 8, '#0e7490');
+
+      ctx.font = 'bold 16px Cairo, "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      const titleText = includeCostAndMargin
+        ? (isRtl ? 'تقرير الأصناف والأسعار' : 'PRODUCTS CATALOG REPORT')
+        : (isRtl ? 'قائمة الأسعار الرسمية' : 'OFFICIAL PRICE LIST');
+      ctx.fillText(titleText, badgeX + badgeW / 2, currentY + 28);
+
+      ctx.font = '13px Cairo, "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#475569';
+      ctx.textAlign = isRtl ? 'left' : 'right';
+      const metaX = isRtl ? A4_MARGIN_X : A4_WIDTH - A4_MARGIN_X;
+      ctx.fillText(
+        `${isRtl ? 'تاريخ التقرير: ' : 'Report Date: '}${formatPdfDate(new Date().toISOString(), lang)}`,
+        metaX,
+        currentY + 68
+      );
+      if (filterNote) {
+        ctx.fillStyle = '#0e7490';
+        ctx.fillText(
+          fitText(ctx, `${isRtl ? 'تصفية: ' : 'Filter: '}${filterNote}`, 340),
+          metaX,
+          currentY + 90
+        );
+      }
+      ctx.restore();
+
+      currentY += 116;
+
+      // Hairline Divider
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(A4_MARGIN_X, currentY);
+      ctx.lineTo(A4_WIDTH - A4_MARGIN_X, currentY);
+      ctx.stroke();
+
+      currentY += 20;
+
+      // Summary Strip (2 or 3 crisp KPI boxes)
+      const kpis = includeCostAndMargin
+        ? [
+            {
+              label: isRtl ? 'إجمالي الأصناف المسجلة' : 'Total Registered Items',
+              value: `${totalCount}`,
+              color: '#0f172a',
+            },
+            {
+              label: isRtl ? 'متوسط سعر البيع' : 'Average Sale Price',
+              value: formatCurrency(avgSale, currency, lang),
+              color: '#0e7490',
+            },
+            {
+              label: isRtl ? 'متوسط هامش الربح' : 'Average Profit Margin',
+              value: pricedWithCost.length > 0 ? `${avgMarginPct.toFixed(1)}%` : '-',
+              color: '#047857',
+            },
+          ]
+        : [
+            {
+              label: isRtl ? 'إجمالي الأصناف بالقائمة' : 'Total Catalog Items',
+              value: `${totalCount}`,
+              color: '#0f172a',
+            },
+            {
+              label: isRtl ? 'العملة المعتمدة' : 'Currency',
+              value: currency,
+              color: '#0e7490',
+            },
+          ];
+
+      const gap = 18;
+      const boxW = (A4_CONTENT_WIDTH - gap * (kpis.length - 1)) / kpis.length;
+      const boxH = 78;
+
+      kpis.forEach((kpi, i) => {
+        const bx = isRtl
+          ? A4_WIDTH - A4_MARGIN_X - (i + 1) * boxW - i * gap
+          : A4_MARGIN_X + i * (boxW + gap);
+        drawRoundedRect(ctx, bx, currentY, boxW, boxH, 10, '#f8fafc', '#cbd5e1', 1);
+
+        ctx.save();
+        ctx.direction = isRtl ? 'rtl' : 'ltr';
+        ctx.textAlign = isRtl ? 'right' : 'left';
+        const tx = isRtl ? bx + boxW - 20 : bx + 20;
+
+        ctx.font = 'bold 12px Cairo, "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = '#64748b';
+        ctx.fillText(kpi.label, tx, currentY + 28);
+
+        ctx.font = 'bold 22px Cairo, "Plus Jakarta Sans", sans-serif';
+        ctx.fillStyle = kpi.color;
+        ctx.fillText(kpi.value, tx, currentY + 60);
+        ctx.restore();
+      });
+
+      currentY += boxH + 24;
+    } else {
+      ctx.save();
+      ctx.font = 'bold 16px Cairo, "Plus Jakarta Sans", sans-serif';
+      ctx.fillStyle = '#0f172a';
+      ctx.textAlign = isRtl ? 'right' : 'left';
+      const contTitle = isRtl
+        ? `تابع تقرير الأصناف والأسعار — ${profile.name || 'الدفتر الذكي'}`
+        : `Products Catalog Report (Continued) — ${profile.name || 'Daftar Smart'}`;
+      ctx.fillText(contTitle, isRtl ? A4_WIDTH - A4_MARGIN_X : A4_MARGIN_X, currentY + 20);
+
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(A4_MARGIN_X, currentY + 34);
+      ctx.lineTo(A4_WIDTH - A4_MARGIN_X, currentY + 34);
+      ctx.stroke();
+      ctx.restore();
+      currentY += 48;
+    }
+
+    drawProductsTableHeader(ctx, currentY);
+    currentY += HEADER_HEIGHT;
+
+    return { ctx, currentY };
+  }
+
+  let currentPage = startNewPage(true);
+
+  if (products.length === 0) {
+    const ctx = currentPage.ctx;
+    ctx.save();
+    ctx.font = '16px Cairo, "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = '#64748b';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      isRtl ? 'لا توجد منتجات مطابقة في التقرير' : 'No products included in this report',
+      A4_WIDTH / 2,
+      currentPage.currentY + 60
+    );
+    ctx.restore();
+  } else {
+    for (let i = 0; i < products.length; i++) {
+      const p = products[i];
+
+      if (currentPage.currentY + ROW_HEIGHT > A4_BOTTOM_LIMIT - 20) {
+        currentPage = startNewPage(false);
+      }
+
+      const y = currentPage.currentY;
+      const ctx = currentPage.ctx;
+
+      if (i % 2 === 1) {
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillRect(A4_MARGIN_X, y, A4_CONTENT_WIDTH, ROW_HEIGHT);
+      }
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(A4_MARGIN_X, y, A4_CONTENT_WIDTH, ROW_HEIGHT);
+
+      const sale = Number(p.defaultSalePrice) || 0;
+      const cost = Number(p.defaultCostPrice) || 0;
+      const profit = sale - cost;
+      const marginPct = cost > 0 && sale > 0 ? (profit / sale) * 100 : null;
+
+      ctx.save();
+      ctx.direction = isRtl ? 'rtl' : 'ltr';
+
+      for (const col of computedCols) {
+        let cellText = '';
+        let textColor = '#0f172a';
+        let fontStr = '14px Cairo, "Plus Jakarta Sans", sans-serif';
+
+        if (col.key === 'idx') {
+          cellText = String(i + 1);
+          textColor = '#64748b';
+        } else if (col.key === 'name') {
+          fontStr = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
+          ctx.font = fontStr;
+          cellText = fitText(ctx, p.name, col.width - 28);
+        } else if (col.key === 'unit') {
+          cellText = fitText(ctx, p.unit || '-', col.width - 16);
+          textColor = '#475569';
+        } else if (col.key === 'barcode') {
+          cellText = p.barcode ? fitText(ctx, p.barcode, col.width - 16) : '-';
+          textColor = '#475569';
+          fontStr = '13px "JetBrains Mono", monospace';
+        } else if (col.key === 'cost') {
+          cellText = cost > 0 ? formatCurrency(cost, currency, lang) : '-';
+          textColor = '#475569';
+        } else if (col.key === 'sale') {
+          cellText = formatCurrency(sale, currency, lang);
+          textColor = '#047857';
+          fontStr = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
+        } else if (col.key === 'margin') {
+          if (marginPct !== null) {
+            cellText = `${marginPct >= 0 ? '+' : ''}${marginPct.toFixed(1)}%`;
+            textColor = marginPct >= 0 ? '#047857' : '#dc2626';
+            fontStr = 'bold 13px Cairo, "Plus Jakarta Sans", sans-serif';
+          } else {
+            cellText = '-';
+            textColor = '#94a3b8';
+          }
+        }
+
+        ctx.font = fontStr;
+        ctx.fillStyle = textColor;
+
+        if (col.align === 'center') {
+          ctx.textAlign = 'center';
+          ctx.fillText(cellText, col.center, y + 27);
+        } else if (col.align === 'right') {
+          ctx.textAlign = 'right';
+          ctx.fillText(cellText, col.right - 14, y + 27);
+        } else {
+          ctx.textAlign = 'left';
+          ctx.fillText(cellText, col.left + 14, y + 27);
+        }
+      }
+      ctx.restore();
+
+      currentPage.currentY += ROW_HEIGHT;
+    }
+  }
+
+  // Optional footer note on final page
+  if (profile.invoiceFooterNote && currentPage.currentY + 50 < A4_BOTTOM_LIMIT) {
+    const ctx = currentPage.ctx;
+    ctx.save();
+    ctx.direction = isRtl ? 'rtl' : 'ltr';
+    ctx.font = '13px Cairo, "Plus Jakarta Sans", sans-serif';
+    ctx.fillStyle = '#64748b';
+    ctx.textAlign = isRtl ? 'right' : 'left';
+    ctx.fillText(
+      profile.invoiceFooterNote,
+      isRtl ? A4_WIDTH - A4_MARGIN_X : A4_MARGIN_X,
+      currentPage.currentY + 34
+    );
+    ctx.restore();
+  }
+
+  const totalPages = pages.length;
+  for (let p = 0; p < totalPages; p++) {
+    const pCanvas = pages[p];
+    const pCtx = pCanvas.getContext('2d')!;
+    drawA4Footer(pCtx, p + 1, totalPages, isRtl);
+
+    const imgData = pCanvas.toDataURL('image/jpeg', 0.95);
+    if (p > 0) doc.addPage();
+    doc.addImage(imgData, 'JPEG', 0, 0, 210, 297, undefined, 'FAST');
+    pCanvas.width = 0;
+    pCanvas.height = 0;
+  }
+
+  return doc;
+}
+
 export { verifyPdfBlobIntegrity, formatBlobSize } from './pdfIntegrity';
 export type { PdfIntegrityResult, IntegrityCheckStatus } from './pdfIntegrity';
 
 export default {
   generateInvoicePdf,
   generateStatementPdf,
+  generateProductsReportPdf,
   shareOrDownloadPdf,
   exportElementToPdf,
   sharePdfFile,

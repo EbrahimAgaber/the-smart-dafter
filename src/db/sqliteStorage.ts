@@ -14,8 +14,6 @@ export const defaultBusinessProfile: BusinessProfile = {
   name: '',
   phone: '',
   taxNumber: '',
-  crNumber: '',
-  address: '',
   isVatEnabled: true,
   defaultTaxRate: 15,
   iban: '',
@@ -55,7 +53,7 @@ export function calculatePartyBalance(party: Party, partyTransactions: Transacti
   for (const tx of sorted) {
     if (tx.isVoided) continue;
     if (party.type === 'CUSTOMER') {
-      if (tx.type === 'SALE_CREDIT') {
+      if (tx.type === 'SALE_CREDIT' || tx.type === 'SALE_CASH') {
         balance += (tx.totalAmount - tx.paidAmount);
       } else if (tx.type === 'PAYMENT_RECEIVED') {
         balance -= tx.paidAmount;
@@ -66,7 +64,7 @@ export function calculatePartyBalance(party: Party, partyTransactions: Transacti
       // QUOTATION has 0 impact on accounting balance
     } else {
       // DISTRIBUTOR
-      if (tx.type === 'SUPPLY_CREDIT') {
+      if (tx.type === 'SUPPLY_CREDIT' || tx.type === 'SUPPLY_CASH') {
         balance += (tx.totalAmount - tx.paidAmount);
       } else if (tx.type === 'PAYMENT_PAID') {
         balance -= tx.paidAmount;
@@ -212,17 +210,7 @@ export class SQLiteLedgerStore {
         if (storedParties && storedProducts && storedTx) {
           this.parties = JSON.parse(storedParties);
           this.products = JSON.parse(storedProducts);
-          this.transactions = (JSON.parse(storedTx) as Transaction[]).map((tx) => {
-            if (tx.type === 'QUOTATION') {
-              return {
-                ...tx,
-                paidAmount: 0,
-                remainingBalanceDelta: 0,
-                paymentMethod: undefined,
-              };
-            }
-            return tx;
-          });
+          this.transactions = JSON.parse(storedTx);
           if (storedProfile) {
             this.profile = JSON.parse(storedProfile);
           }
@@ -597,12 +585,53 @@ export class SQLiteLedgerStore {
   }
 
   // --- Parties ---
-  public getParties(): Party[] {
-    return [...this.parties].filter(p => !p.isDeleted);
+  public getParties(includeSystemWalkIn = false): Party[] {
+    return [...this.parties].filter(
+      (p) => !p.isDeleted && (includeSystemWalkIn || !p.isSystemWalkIn)
+    );
   }
 
   public getPartyById(id: string): Party | undefined {
     return this.parties.find((p) => p.id === id);
+  }
+
+  /**
+   * Returns (or creates) the system walk-in cash account for instant cash sales or cash purchases
+   * without forcing the merchant to register a credit customer/supplier first.
+   */
+  public getOrCreateWalkInParty(type: 'CUSTOMER' | 'DISTRIBUTOR', lang: 'ar' | 'en' = 'ar'): Party {
+    const id = type === 'CUSTOMER' ? 'walk-in-cash-customer' : 'walk-in-cash-supplier';
+    const existing = this.parties.find((p) => p.id === id);
+    if (existing) {
+      if (existing.isDeleted) {
+        existing.isDeleted = false;
+        this.saveToStorage();
+      }
+      return existing;
+    }
+
+    const walkIn: Party = {
+      id,
+      type,
+      name:
+        type === 'CUSTOMER'
+          ? lang === 'ar'
+            ? 'عميل نقدي (كاش)'
+            : 'Walk-in Cash Customer'
+          : lang === 'ar'
+          ? 'مورد نقدي (مشتريات كاش)'
+          : 'Cash Supplier / Walk-in',
+      phone: '',
+      address: '',
+      notes: '',
+      openingBalance: 0,
+      currentBalance: 0,
+      createdAt: new Date().toISOString(),
+      isSystemWalkIn: true,
+    };
+    this.parties.push(walkIn);
+    this.saveToStorage();
+    return walkIn;
   }
 
   public addParty(party: Omit<Party, 'id' | 'currentBalance' | 'createdAt'>): Party {
@@ -665,8 +694,12 @@ export class SQLiteLedgerStore {
         ? 'QOT'
         : txData.type === 'RETURN_SALE'
         ? 'RET'
+        : txData.type === 'SALE_CASH'
+        ? 'CSH'
         : txData.type === 'SALE_CREDIT'
         ? 'INV'
+        : txData.type === 'SUPPLY_CASH'
+        ? 'PUR'
         : txData.type === 'SUPPLY_CREDIT'
         ? 'SUP'
         : txData.type === 'PAYMENT_RECEIVED'
@@ -677,38 +710,50 @@ export class SQLiteLedgerStore {
     const count = this.transactions.filter((t) => t.type === txData.type).length + 1;
     const generatedReceipt = `${prefix}-${year}-${String(count).padStart(4, '0')}`;
 
+    const safeTotal = Math.max(0, txData.totalAmount);
+    const safePaid = Math.max(0, txData.paidAmount);
+    const derivedSettlement =
+      txData.settlementMode ||
+      (txData.type === 'SALE_CASH' || txData.type === 'SUPPLY_CASH' || (safeTotal > 0 && safePaid >= safeTotal)
+        ? 'CASH'
+        : safePaid > 0
+        ? 'PARTIAL'
+        : 'CREDIT');
+
     const newTx: Transaction = {
       id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       partyId: txData.partyId,
       type: txData.type,
+      settlementMode: derivedSettlement,
+      walkInName: txData.walkInName,
       date: txData.date || new Date().toISOString(),
       items: txData.items || [],
       subtotalBeforeTax: txData.subtotalBeforeTax,
       discountAmount: txData.discountAmount,
       taxRate: txData.taxRate,
       taxAmount: txData.taxAmount,
-      totalAmount: Math.max(0, txData.totalAmount),
-      paidAmount: txData.type === 'QUOTATION' ? 0 : Math.max(0, txData.paidAmount),
-      remainingBalanceDelta: txData.type === 'QUOTATION' ? 0 : txData.remainingBalanceDelta,
+      totalAmount: safeTotal,
+      paidAmount: safePaid,
+      remainingBalanceDelta: txData.remainingBalanceDelta,
       notes: txData.notes || '',
       receiptNumber: txData.customReceiptNumber || generatedReceipt,
-      paymentMethod: txData.type === 'QUOTATION' ? undefined : (txData.paymentMethod || 'CASH'),
+      paymentMethod: txData.paymentMethod || 'CASH',
       quotationValidityDays: txData.quotationValidityDays,
       quotationTerms: txData.quotationTerms,
       isQuotationConverted: txData.isQuotationConverted,
       convertedTransactionId: txData.convertedTransactionId,
-      dueDate: txData.type === 'QUOTATION' ? undefined : txData.dueDate,
+      dueDate: txData.dueDate,
       supplierInvoiceAttachment: txData.supplierInvoiceAttachment,
     };
 
     this.transactions.push(newTx);
-    
+
     // Incrementally update balance instead of full reconciliation for performance
-    const pIdx = this.parties.findIndex(p => p.id === txData.partyId);
+    const pIdx = this.parties.findIndex((p) => p.id === txData.partyId);
     if (pIdx !== -1) {
       const p = this.parties[pIdx];
       if (p.type === 'CUSTOMER') {
-        if (newTx.type === 'SALE_CREDIT') {
+        if (newTx.type === 'SALE_CREDIT' || newTx.type === 'SALE_CASH') {
           p.currentBalance += (newTx.totalAmount - newTx.paidAmount);
         } else if (newTx.type === 'PAYMENT_RECEIVED') {
           p.currentBalance -= newTx.paidAmount;
@@ -717,7 +762,7 @@ export class SQLiteLedgerStore {
         }
         // QUOTATION has 0 impact on customer balance
       } else {
-        if (newTx.type === 'SUPPLY_CREDIT') {
+        if (newTx.type === 'SUPPLY_CREDIT' || newTx.type === 'SUPPLY_CASH') {
           p.currentBalance += (newTx.totalAmount - newTx.paidAmount);
         } else if (newTx.type === 'PAYMENT_PAID') {
           p.currentBalance -= newTx.paidAmount;
@@ -804,7 +849,6 @@ export class SQLiteLedgerStore {
       throw new Error(check.reason || 'Cannot modify this invoice (5-day window expired or voided)');
     }
 
-    const isQuot = (updatedData.type || existing.type) === 'QUOTATION';
     const updatedTx: Transaction = {
       ...existing,
       ...updatedData,
@@ -812,9 +856,6 @@ export class SQLiteLedgerStore {
       receiptNumber: existing.receiptNumber, // Retain official invoice sequence number
       partyId: updatedData.partyId || existing.partyId,
       type: updatedData.type || existing.type,
-      paidAmount: isQuot ? 0 : (updatedData.paidAmount ?? existing.paidAmount),
-      remainingBalanceDelta: isQuot ? 0 : (updatedData.remainingBalanceDelta ?? existing.remainingBalanceDelta),
-      paymentMethod: isQuot ? undefined : (updatedData.paymentMethod ?? existing.paymentMethod),
       date: existing.date, // Retain original issue timestamp
       updatedAt: new Date().toISOString(),
       isModified: true,
@@ -950,21 +991,43 @@ export class SQLiteLedgerStore {
     // Total Money I Owe (التزامات - عليه): Sum of positive active distributor balances
     const totalIOwe = distributors.reduce((sum, d) => sum + Math.max(0, d.currentBalance), 0);
 
-    // Cash Collected Today: Payments received from customers today + upfront cash paid in sales today
+    // Today's Cash & Credit Sales Breakdown
     const today = new Date().toISOString().split('T')[0];
     const todaysTransactions = this.transactions.filter(
       (t) => !t.isVoided && t.date.startsWith(today)
     );
 
-    const cashCollectedToday = todaysTransactions
-      .filter((t) => t.type === 'PAYMENT_RECEIVED' || (t.type === 'SALE_CREDIT' && t.paidAmount > 0))
-      .reduce((sum, t) => sum + t.paidAmount, 0);
+    const todaysSales = todaysTransactions.filter(
+      (t) => t.type === 'SALE_CASH' || t.type === 'SALE_CREDIT'
+    );
+
+    const cashSalesToday = todaysSales.reduce((sum, t) => sum + Math.max(0, t.paidAmount), 0);
+    const creditSalesToday = todaysSales.reduce(
+      (sum, t) => sum + Math.max(0, t.totalAmount - t.paidAmount),
+      0
+    );
+    const totalSalesToday = cashSalesToday + creditSalesToday;
+
+    const receiptsToday = todaysTransactions
+      .filter((t) => t.type === 'PAYMENT_RECEIVED')
+      .reduce((sum, t) => sum + Math.max(0, t.paidAmount), 0);
+
+    const cashPurchasesToday = todaysTransactions
+      .filter((t) => t.type === 'SUPPLY_CASH' || t.type === 'SUPPLY_CREDIT')
+      .reduce((sum, t) => sum + Math.max(0, t.paidAmount), 0);
+
+    const cashCollectedToday = receiptsToday + cashSalesToday;
 
     return {
       totalOwedToMe: Math.round(totalOwedToMe * 100) / 100,
       totalIOwe: Math.round(totalIOwe * 100) / 100,
       cashCollectedToday: Math.round(cashCollectedToday * 100) / 100,
       netWorkingCapital: Math.round((totalOwedToMe - totalIOwe) * 100) / 100,
+      cashSalesToday: Math.round(cashSalesToday * 100) / 100,
+      creditSalesToday: Math.round(creditSalesToday * 100) / 100,
+      totalSalesToday: Math.round(totalSalesToday * 100) / 100,
+      receiptsToday: Math.round(receiptsToday * 100) / 100,
+      cashPurchasesToday: Math.round(cashPurchasesToday * 100) / 100,
     };
   }
 

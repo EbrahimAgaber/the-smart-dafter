@@ -1,41 +1,49 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Poppins:wght@400;500;600;700&family=Cairo:wght@400;500;600;700&display=swap');
 @import "tailwindcss";
 
 @theme {
-  --font-inter: 'Inter', system-ui, -apple-system, sans-serif;
+  --font-jakarta: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   --font-cairo: 'Cairo', system-ui, -apple-system, sans-serif;
-  --font-tajawal: 'Poppins', 'Cairo', system-ui, -apple-system, sans-serif;
-  --font-sans: 'Inter', 'Cairo', system-ui, -apple-system, sans-serif;
-
-  /* We are leaving the default Tailwind color palette intact! */
+  --font-tajawal: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-sans: 'Plus Jakarta Sans', 'Cairo', system-ui, -apple-system, sans-serif;
 }
 
 @layer base {
   :root {
-    /* Fresh Cyan & Clean Green semantic mapping */
-    --bg-color: #F8FAFC;       /* Light slate/cyan tinted background */
-    --text-color: #0F172A;     /* Dark slate for text */
-    --card-bg: #FFFFFF;        /* White cards */
-    --border-color: #E2E8F0;   /* Light borders */
-    
-    --primary: #0891B2;        /* Cyan 600 */
-    --primary-hover: #06B6D4;  /* Cyan 500 */
-    --secondary: #22D3EE;      /* Cyan 400 */
-    
-    --success: #22C55E;        /* Green 500 */
-    --danger: #EF4444;         /* Red 500 */
-    --warning: #F59E0B;        /* Amber 500 */
+    --bg-color: #F8FAFC;
+    --text-color: #0F172A;
+    --card-bg: #FFFFFF;
+    --border-color: #E2E8F0;
+
+    --primary: #0E7490;
+    --primary-hover: #0891B2;
+    --secondary: #06B6D4;
+
+    --success: #16A34A;
+    --danger: #DC2626;
+    --warning: #D97706;
+  }
+
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
     font-family: var(--font-sans);
     -webkit-tap-highlight-color: transparent;
-    user-select: none;
     background-color: var(--bg-color);
     color: var(--text-color);
   }
+
+  /* Enforce tabular figures across numeric displays */
+  .font-mono,
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
 }
 
+/* Subtle, unobtrusive scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -44,22 +52,121 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.2);
+  background: rgba(15, 23, 42, 0.16);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(15, 23, 42, 0.32);
+}
+
+/* Hide scrollbars on horizontal filter rails while keeping touch scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* ============================================================================
+   A4 Print Stylesheet - Crisp, borderless multi-page printing for Reports & PDFs
+   ============================================================================ */
+@page {
+  size: A4 portrait;
+  margin: 12mm;
 }
 
 @media print {
+  html,
   body {
-    background: white !important;
-    color: black !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
+
   .no-print {
     display: none !important;
   }
+
   .print-only {
     display: block !important;
+  }
+
+  /* Release any flex/overflow constraints on the main shell during printing */
+  #app-mobile-root,
+  #phone-wrapper,
+  #mobile-content-area {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  /* Isolate portaled A4 report cleanly so zero app chrome prints */
+  body.printing-a4-report #root {
+    display: none !important;
+  }
+
+  body.printing-a4-report .a4-print-portal {
+    position: static !important;
+    inset: auto !important;
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  body.printing-a4-report .a4-print-portal-card {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    height: auto !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .a4-print-sheet {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+  }
+
+  .a4-print-sheet thead {
+    display: table-header-group;
+  }
+
+  .a4-print-sheet tr,
+  .a4-print-sheet .avoid-page-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
   }
 }

@@ -13,6 +13,7 @@ export interface Party {
   avatarColor?: string;
   createdAt: string;
   isDeleted?: boolean;
+  isSystemWalkIn?: boolean; // عميل/مورد نقدي فوري (Walk-in Cash Customer / Supplier)
 }
 
 export interface Product {
@@ -25,9 +26,13 @@ export interface Product {
   isDeleted?: boolean;
 }
 
+export type SettlementMode = 'CASH' | 'PARTIAL' | 'CREDIT';
+
 export type TransactionType =
-  | 'SALE_CREDIT'       // فاتورة بيع آجل (Goods sold to customer on credit)
-  | 'SUPPLY_CREDIT'     // فاتورة توريد آجل (Goods received from distributor on credit)
+  | 'SALE_CASH'         // فاتورة بيع نقدي (Cash / Paid-in-full sale)
+  | 'SALE_CREDIT'       // فاتورة بيع آجل أو جزئي (Credit / Partial sale to customer)
+  | 'SUPPLY_CASH'       // فاتورة شراء / توريد نقدي (Cash / Paid-in-full purchase)
+  | 'SUPPLY_CREDIT'     // فاتورة توريد آجل أو جزئي (Credit / Partial supply from distributor)
   | 'PAYMENT_RECEIVED'  // سند قبض (Cash/transfer received from customer)
   | 'PAYMENT_PAID'      // سند صرف (Cash/transfer paid to distributor)
   | 'RETURN_SALE'       // إشعار دائن / مرتجع مبيعات (Credit Note / Return)
@@ -47,6 +52,8 @@ export interface Transaction {
   id: string;
   partyId: string;
   type: TransactionType;
+  settlementMode?: SettlementMode; // CASH (مسدد بالكامل), PARTIAL (دفع جزئي), CREDIT (آجل)
+  walkInName?: string; // Optional customer/supplier name for a walk-in cash receipt
   date: string; // ISO string
   dueDate?: string; // تاريخ استحقاق السداد (Payment due date for debt aging)
   items: LineItem[];
@@ -58,7 +65,7 @@ export interface Transaction {
   paidAmount: number;
   remainingBalanceDelta: number; // The exact delta added/subtracted to party's balance
   notes: string;
-  receiptNumber: string; // e.g., INV-2026-0001, REC-2026-0001, SUP-2026-0001, PAY-2026-0001, RET-2026-0001, QOT-2026-0001
+  receiptNumber: string; // e.g., CSH-2026-0001, INV-2026-0001, PUR-2026-0001, REC-2026-0001, SUP-2026-0001, PAY-2026-0001, RET-2026-0001, QOT-2026-0001
   paymentMethod?: PaymentMethod;
   isVoided?: boolean;
   voidedAt?: string;
