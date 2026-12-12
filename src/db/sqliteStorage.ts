@@ -748,6 +748,17 @@ export class SQLiteLedgerStore {
 
     this.transactions.push(newTx);
 
+    // Automatically sync product inventory stock quantities
+    if (newTx.type === 'SALE_CASH' || newTx.type === 'SALE_CREDIT') {
+      this.applyInventoryDelta(newTx.items, -1);
+    } else if (
+      newTx.type === 'SUPPLY_CASH' ||
+      newTx.type === 'SUPPLY_CREDIT' ||
+      newTx.type === 'RETURN_SALE'
+    ) {
+      this.applyInventoryDelta(newTx.items, 1);
+    }
+
     // Incrementally update balance instead of full reconciliation for performance
     const pIdx = this.parties.findIndex((p) => p.id === txData.partyId);
     if (pIdx !== -1) {
@@ -775,15 +786,66 @@ export class SQLiteLedgerStore {
     return newTx;
   }
 
+  private applyInventoryDelta(items: Transaction['items'] | undefined, direction: -1 | 1): void {
+    if (!items || items.length === 0) return;
+    for (const item of items) {
+      const qty = Number(item.quantity);
+      if (!Number.isFinite(qty) || qty <= 0) continue;
+
+      let product: Product | undefined;
+      if (item.productId) {
+        product = this.products.find((p) => p.id === item.productId && !p.isDeleted);
+      }
+      if (!product && item.name) {
+        const normalized = item.name.trim().toLowerCase();
+        product = this.products.find(
+          (p) => !p.isDeleted && p.name.trim().toLowerCase() === normalized
+        );
+      }
+      if (!product) continue;
+
+      if (direction === -1) {
+        if (typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)) {
+          product.stockQuantity = Math.max(
+            0,
+            Math.round((product.stockQuantity - qty) * 1000) / 1000
+          );
+        }
+      } else {
+        const current =
+          typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)
+            ? product.stockQuantity
+            : 0;
+        product.stockQuantity = Math.max(0, Math.round((current + qty) * 1000) / 1000);
+      }
+    }
+  }
+
   public voidTransaction(id: string, reason = 'إلغاء القيد بواسطة المستخدم'): boolean {
     const idx = this.transactions.findIndex((t) => t.id === id);
     if (idx === -1) return false;
+    const existing = this.transactions[idx];
+    const wasVoided = Boolean(existing.isVoided);
+
     this.transactions[idx] = {
-      ...this.transactions[idx],
+      ...existing,
       isVoided: true,
       voidedAt: new Date().toISOString(),
       voidReason: reason,
     };
+
+    if (!wasVoided) {
+      if (existing.type === 'SALE_CASH' || existing.type === 'SALE_CREDIT') {
+        this.applyInventoryDelta(existing.items, 1);
+      } else if (
+        existing.type === 'SUPPLY_CASH' ||
+        existing.type === 'SUPPLY_CREDIT' ||
+        existing.type === 'RETURN_SALE'
+      ) {
+        this.applyInventoryDelta(existing.items, -1);
+      }
+    }
+
     const party = this.parties.find(p => p.id === this.transactions[idx].partyId);
     if (party) {
       party.currentBalance = calculatePartyBalance(party, this.getTransactionsByParty(party.id));
@@ -944,8 +1006,13 @@ export class SQLiteLedgerStore {
   }
 
   public addProduct(product: Omit<Product, 'id'>): Product {
+    const normalizedStock =
+      typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)
+        ? Math.max(0, Math.round(product.stockQuantity * 1000) / 1000)
+        : 0;
     const newProduct: Product = {
       ...product,
+      stockQuantity: normalizedStock,
       id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
     };
     this.products.push(newProduct);
@@ -956,7 +1023,14 @@ export class SQLiteLedgerStore {
   public updateProduct(id: string, updates: Partial<Omit<Product, 'id'>>): Product | undefined {
     const idx = this.products.findIndex((p) => p.id === id);
     if (idx === -1) return undefined;
-    this.products[idx] = { ...this.products[idx], ...updates };
+    const cleanUpdates = { ...updates };
+    if (cleanUpdates.stockQuantity !== undefined) {
+      cleanUpdates.stockQuantity =
+        typeof cleanUpdates.stockQuantity === 'number' && Number.isFinite(cleanUpdates.stockQuantity)
+          ? Math.max(0, Math.round(cleanUpdates.stockQuantity * 1000) / 1000)
+          : 0;
+    }
+    this.products[idx] = { ...this.products[idx], ...cleanUpdates };
     this.saveToStorage();
     return this.products[idx];
   }

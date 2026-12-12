@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, Users, Package, Settings } from 'lucide-react';
+import { LayoutDashboard, ShoppingCart, Users, Package, Settings } from 'lucide-react';
 import { ActiveTab, Language } from '../types';
 import { getTranslation } from '../i18n/translations';
 
@@ -25,6 +25,11 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
       icon: <LayoutDashboard className="w-5 h-5" />,
     },
     {
+      id: 'pos',
+      label: t.navPos,
+      icon: <ShoppingCart className="w-5 h-5" />,
+    },
+    {
       id: 'parties',
       label: t.navParties,
       icon: <Users className="w-5 h-5" />,
@@ -46,7 +51,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
     <nav
       id="bottom-tab-bar"
       aria-label="Mobile Navigation"
-      className="no-print w-full bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] grid grid-cols-4 items-center select-none"
+      className="no-print w-full bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] grid grid-cols-5 items-center select-none"
     >
       {navItems.map((item) => {
         const isActive = activeTab === item.id;

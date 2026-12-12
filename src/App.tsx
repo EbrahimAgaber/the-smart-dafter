@@ -17,6 +17,7 @@ import { SQLiteLedgerStore } from './db/sqliteStorage';
 import { MobileFrame } from './components/MobileFrame';
 import { BottomNavigation } from './components/BottomNavigation';
 import { DashboardView } from './components/DashboardView';
+import { PosView } from './components/PosView';
 import { PartyDirectoryView } from './components/PartyDirectoryView';
 import { PartyLedgerView } from './components/PartyLedgerView';
 import { ProductsCatalogModal } from './components/ProductsCatalogModal';
@@ -706,6 +707,17 @@ export default function App() {
             setSelectedRegionFilter(cleanRegion);
             setActiveTab('parties');
           }}
+        />
+      ) : activeTab === 'pos' ? (
+        <PosView
+          products={products}
+          parties={allParties}
+          profile={profile}
+          lang={lang}
+          onCompleteSale={handleCreateTransaction}
+          onAddParty={handleAddParty}
+          onAddProduct={handleAddProduct}
+          onOpenDailyClosing={() => setActiveModal('daily-closing')}
         />
       ) : activeTab === 'parties' ? (
         <PartyDirectoryView

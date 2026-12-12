@@ -23,8 +23,20 @@ export interface Product {
   defaultSalePrice: number;
   defaultCostPrice: number;
   barcode: string;
+  stockQuantity?: number; // الكمية المتوفرة في المخزون (Available stock quantity)
   isDeleted?: boolean;
 }
+
+export type ProductReportColumnKey =
+  | 'idx'
+  | 'name'
+  | 'quantity'
+  | 'unit'
+  | 'barcode'
+  | 'cost'
+  | 'sale'
+  | 'stockValue'
+  | 'margin';
 
 export type SettlementMode = 'CASH' | 'PARTIAL' | 'CREDIT';
 
@@ -128,7 +140,7 @@ export interface LedgerEntry {
   runningBalance: number; // رصيد متحرك
 }
 
-export type ActiveTab = 'dashboard' | 'parties' | 'products' | 'settings';
+export type ActiveTab = 'dashboard' | 'pos' | 'parties' | 'products' | 'settings';
 export type Language = 'ar' | 'en';
 
 export interface CloudSyncConfig {

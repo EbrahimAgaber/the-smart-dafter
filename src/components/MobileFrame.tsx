@@ -3,6 +3,7 @@ import {
   Globe,
   QrCode,
   LayoutDashboard,
+  ShoppingCart,
   Users,
   Package,
   Settings,
@@ -56,6 +57,11 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
       id: 'dashboard',
       label: t.navDashboard,
       icon: <LayoutDashboard className="w-[18px] h-[18px]" />,
+    },
+    {
+      id: 'pos',
+      label: t.navPos,
+      icon: <ShoppingCart className="w-[18px] h-[18px]" />,
     },
     {
       id: 'parties',

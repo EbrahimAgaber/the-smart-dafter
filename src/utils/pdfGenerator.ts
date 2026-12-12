@@ -1,5 +1,12 @@
 import { jsPDF } from 'jspdf';
-import { BusinessProfile, Transaction, Party, Product, Language } from '../types';
+import {
+  BusinessProfile,
+  Transaction,
+  Party,
+  Product,
+  Language,
+  ProductReportColumnKey,
+} from '../types';
 import { formatCurrency, formatDate, sanitizePhoneNumber } from './formatters';
 import { getDocumentNaming, isSaleType, isSupplyType } from './messageEngine';
 import { verifyPdfBlobIntegrity, formatBlobSize, type PdfIntegrityResult, type IntegrityCheckStatus } from './pdfIntegrity';
@@ -36,6 +43,8 @@ export interface GenerateProductsReportPdfOptions {
   products: Product[];
   lang?: Language;
   includeCostAndMargin?: boolean;
+  selectedColumns?: ProductReportColumnKey[];
+  reportTitle?: string;
   filterNote?: string;
 }
 
@@ -2393,6 +2402,8 @@ export async function generateProductsReportPdf(
     products,
     lang = 'ar',
     includeCostAndMargin = true,
+    selectedColumns,
+    reportTitle,
     filterNote,
   } = options;
   const isRtl = lang === 'ar';
@@ -2420,8 +2431,44 @@ export async function generateProductsReportPdf(
 
   const logoImg = profile.logoBase64 ? await loadImage(profile.logoBase64) : null;
 
+  const COLUMN_ORDER: ProductReportColumnKey[] = [
+    'idx',
+    'name',
+    'quantity',
+    'unit',
+    'barcode',
+    'cost',
+    'sale',
+    'stockValue',
+    'margin',
+  ];
+
+  const defaultCols: ProductReportColumnKey[] = includeCostAndMargin
+    ? ['idx', 'name', 'quantity', 'unit', 'barcode', 'cost', 'sale', 'margin']
+    : ['idx', 'name', 'quantity', 'unit', 'barcode', 'sale'];
+
+  const requestedSet = new Set<ProductReportColumnKey>(
+    selectedColumns && selectedColumns.length > 0 ? selectedColumns : defaultCols
+  );
+  const activeColKeys = COLUMN_ORDER.filter((key) => requestedSet.has(key));
+  if (activeColKeys.length === 0) {
+    activeColKeys.push('name');
+  }
+
+  const hasQtyCol = activeColKeys.includes('quantity');
+  const hasSaleCol = activeColKeys.includes('sale');
+  const hasCostCol = activeColKeys.includes('cost');
+  const hasStockValueCol = activeColKeys.includes('stockValue');
+  const hasMarginCol = activeColKeys.includes('margin');
+
   // Summary Metrics
   const totalCount = products.length;
+  const totalUnits =
+    Math.round(products.reduce((sum, p) => sum + (Number(p.stockQuantity) || 0), 0) * 1000) / 1000;
+  const totalStockValue = products.reduce(
+    (sum, p) => sum + (Number(p.stockQuantity) || 0) * (Number(p.defaultSalePrice) || 0),
+    0
+  );
   const avgSale =
     totalCount > 0
       ? products.reduce((sum, p) => sum + (Number(p.defaultSalePrice) || 0), 0) / totalCount
@@ -2437,26 +2484,79 @@ export async function generateProductsReportPdf(
         }, 0) / pricedWithCost.length
       : 0;
 
-  // Exact 1120px column layouts (internal vs customer price list)
-  const reportCols: ColumnDef[] = includeCostAndMargin
-    ? [
-        { key: 'idx', width: 55, title: '#', align: 'center' },
-        { key: 'name', width: 350, title: isRtl ? 'اسم الصنف / المنتج' : 'Product Name', align: isRtl ? 'right' : 'left' },
-        { key: 'unit', width: 110, title: isRtl ? 'الوحدة' : 'Unit', align: 'center' },
-        { key: 'barcode', width: 185, title: isRtl ? 'الباركود / الرمز' : 'Barcode / SKU', align: 'center' },
-        { key: 'cost', width: 140, title: isRtl ? 'سعر التكلفة' : 'Cost Price', align: 'center' },
-        { key: 'sale', width: 150, title: isRtl ? 'سعر البيع' : 'Sale Price', align: 'center' },
-        { key: 'margin', width: 130, title: isRtl ? 'هامش الربح' : 'Margin', align: 'center' },
-      ]
-    : [
-        { key: 'idx', width: 65, title: '#', align: 'center' },
-        { key: 'name', width: 495, title: isRtl ? 'اسم الصنف / المنتج' : 'Product Name', align: isRtl ? 'right' : 'left' },
-        { key: 'unit', width: 140, title: isRtl ? 'الوحدة' : 'Unit', align: 'center' },
-        { key: 'barcode', width: 220, title: isRtl ? 'الباركود / الرمز' : 'Barcode / SKU', align: 'center' },
-        { key: 'sale', width: 200, title: isRtl ? 'سعر البيع' : 'Sale Price', align: 'center' },
-      ];
+  const colMeta: Record<
+    ProductReportColumnKey,
+    { weight: number; maxW?: number; title: string; align: 'left' | 'right' | 'center' }
+  > = {
+    idx: { weight: 52, maxW: 72, title: '#', align: 'center' },
+    name: {
+      weight: 310,
+      title: isRtl ? 'اسم الصنف / المنتج' : 'Product Name',
+      align: isRtl ? 'right' : 'left',
+    },
+    quantity: { weight: 115, title: isRtl ? 'الكمية' : 'Stock Qty', align: 'center' },
+    unit: { weight: 95, title: isRtl ? 'الوحدة' : 'Unit', align: 'center' },
+    barcode: { weight: 155, title: isRtl ? 'الباركود' : 'Barcode', align: 'center' },
+    cost: { weight: 120, title: isRtl ? 'التكلفة' : 'Cost', align: 'center' },
+    sale: { weight: 130, title: isRtl ? 'سعر البيع' : 'Sale Price', align: 'center' },
+    stockValue: { weight: 140, title: isRtl ? 'قيمة المخزون' : 'Stock Value', align: 'center' },
+    margin: { weight: 105, title: isRtl ? 'الربح' : 'Margin', align: 'center' },
+  };
+
+  // Proportionally scale active columns to fill exactly A4_CONTENT_WIDTH (1120px)
+  const rawWidths = activeColKeys.map((key) => ({ key, ...colMeta[key] }));
+  let fixedWidth = 0;
+  const flexCols: typeof rawWidths = [];
+  const fixedMap = new Map<ProductReportColumnKey, number>();
+
+  const totalRawWeight = rawWidths.reduce((s, c) => s + c.weight, 0);
+  for (const col of rawWidths) {
+    const tentative = (col.weight / totalRawWeight) * A4_CONTENT_WIDTH;
+    if (col.maxW && tentative > col.maxW && rawWidths.length > 1) {
+      fixedMap.set(col.key, col.maxW);
+      fixedWidth += col.maxW;
+    } else {
+      flexCols.push(col);
+    }
+  }
+
+  const remainingWidth = Math.max(200, A4_CONTENT_WIDTH - fixedWidth);
+  const flexWeightSum = flexCols.reduce((s, c) => s + c.weight, 0) || 1;
+  const reportCols: ColumnDef[] = rawWidths.map((col) => {
+    const w = fixedMap.has(col.key)
+      ? fixedMap.get(col.key)!
+      : Math.floor((col.weight / flexWeightSum) * remainingWidth);
+    return {
+      key: col.key,
+      width: w,
+      title: col.title,
+      align: col.align,
+    };
+  });
+
+  // Distribute rounding remainder to 'name' column (or last column) so sum === A4_CONTENT_WIDTH
+  const sumW = reportCols.reduce((s, c) => s + c.width, 0);
+  const remainder = A4_CONTENT_WIDTH - sumW;
+  const absorbCol = reportCols.find((c) => c.key === 'name') || reportCols[reportCols.length - 1];
+  if (absorbCol) {
+    absorbCol.width += remainder;
+  }
 
   const computedCols = computeColumnBounds(reportCols, A4_MARGIN_X, A4_CONTENT_WIDTH, isRtl);
+
+  const resolvedTitle =
+    reportTitle ||
+    (hasQtyCol && !hasSaleCol && !hasCostCol
+      ? isRtl
+        ? 'تقرير جرد المخزون'
+        : 'INVENTORY COUNT REPORT'
+      : hasCostCol || hasMarginCol
+      ? isRtl
+        ? 'تقرير الأصناف والمخزون'
+        : 'PRODUCTS & INVENTORY REPORT'
+      : isRtl
+      ? 'قائمة الأسعار الرسمية'
+      : 'OFFICIAL PRICE LIST');
 
   const ROW_HEIGHT = 42;
   const HEADER_HEIGHT = 46;
@@ -2470,15 +2570,16 @@ export async function generateProductsReportPdf(
     ctx.fillStyle = '#ffffff';
 
     for (const col of computedCols) {
+      const label = fitText(ctx, col.title, Math.max(24, col.width - 14));
       if (col.align === 'center') {
         ctx.textAlign = 'center';
-        ctx.fillText(col.title, col.center, y + 29);
+        ctx.fillText(label, col.center, y + 29);
       } else if (col.align === 'right') {
         ctx.textAlign = 'right';
-        ctx.fillText(col.title, col.right - 14, y + 29);
+        ctx.fillText(label, col.right - 14, y + 29);
       } else {
         ctx.textAlign = 'left';
-        ctx.fillText(col.title, col.left + 14, y + 29);
+        ctx.fillText(label, col.left + 14, y + 29);
       }
     }
     ctx.restore();
@@ -2513,11 +2614,7 @@ export async function generateProductsReportPdf(
       ctx.fillStyle = '#475569';
       let subY = currentY + 56;
       if (profile.phone) {
-        ctx.fillText(
-          `${isRtl ? 'هاتف: ' : 'Phone: '}${profile.phone}`,
-          brandX,
-          subY
-        );
+        ctx.fillText(`${isRtl ? 'هاتف: ' : 'Phone: '}${profile.phone}`, brandX, subY);
         subY += 22;
       }
       if (profile.taxNumber) {
@@ -2529,7 +2626,7 @@ export async function generateProductsReportPdf(
       }
 
       // Report Title Badge
-      const badgeW = 290;
+      const badgeW = 310;
       const badgeH = 44;
       const badgeX = isRtl ? A4_MARGIN_X : A4_WIDTH - A4_MARGIN_X - badgeW;
       drawRoundedRect(ctx, badgeX, currentY, badgeW, badgeH, 8, '#0e7490');
@@ -2537,10 +2634,7 @@ export async function generateProductsReportPdf(
       ctx.font = 'bold 16px Cairo, "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = '#ffffff';
       ctx.textAlign = 'center';
-      const titleText = includeCostAndMargin
-        ? (isRtl ? 'تقرير الأصناف والأسعار' : 'PRODUCTS CATALOG REPORT')
-        : (isRtl ? 'قائمة الأسعار الرسمية' : 'OFFICIAL PRICE LIST');
-      ctx.fillText(titleText, badgeX + badgeW / 2, currentY + 28);
+      ctx.fillText(fitText(ctx, resolvedTitle, badgeW - 20), badgeX + badgeW / 2, currentY + 28);
 
       ctx.font = '13px Cairo, "Plus Jakarta Sans", sans-serif';
       ctx.fillStyle = '#475569';
@@ -2573,37 +2667,42 @@ export async function generateProductsReportPdf(
 
       currentY += 20;
 
-      // Summary Strip (2 or 3 crisp KPI boxes)
-      const kpis = includeCostAndMargin
-        ? [
-            {
-              label: isRtl ? 'إجمالي الأصناف المسجلة' : 'Total Registered Items',
-              value: `${totalCount}`,
-              color: '#0f172a',
-            },
-            {
-              label: isRtl ? 'متوسط سعر البيع' : 'Average Sale Price',
-              value: formatCurrency(avgSale, currency, lang),
-              color: '#0e7490',
-            },
-            {
-              label: isRtl ? 'متوسط هامش الربح' : 'Average Profit Margin',
-              value: pricedWithCost.length > 0 ? `${avgMarginPct.toFixed(1)}%` : '-',
-              color: '#047857',
-            },
-          ]
-        : [
-            {
-              label: isRtl ? 'إجمالي الأصناف بالقائمة' : 'Total Catalog Items',
-              value: `${totalCount}`,
-              color: '#0f172a',
-            },
-            {
-              label: isRtl ? 'العملة المعتمدة' : 'Currency',
-              value: currency,
-              color: '#0e7490',
-            },
-          ];
+      // Dynamic KPI Summary Strip tailored to selected columns
+      const kpis: Array<{ label: string; value: string; color: string }> = [
+        {
+          label: isRtl ? 'إجمالي الأصناف' : 'Total Items',
+          value: `${totalCount}`,
+          color: '#0f172a',
+        },
+      ];
+
+      if (hasQtyCol) {
+        kpis.push({
+          label: isRtl ? 'إجمالي الوحدات بالمخزون' : 'Total Stock Units',
+          value: `${totalUnits}`,
+          color: '#0e7490',
+        });
+      }
+
+      if (hasStockValueCol || (hasQtyCol && hasSaleCol)) {
+        kpis.push({
+          label: isRtl ? 'إجمالي قيمة المخزون' : 'Total Inventory Value',
+          value: formatCurrency(totalStockValue, currency, lang),
+          color: '#047857',
+        });
+      } else if (hasMarginCol || hasCostCol) {
+        kpis.push({
+          label: isRtl ? 'متوسط هامش الربح' : 'Average Margin',
+          value: pricedWithCost.length > 0 ? `${avgMarginPct.toFixed(1)}%` : '-',
+          color: '#047857',
+        });
+      } else if (hasSaleCol) {
+        kpis.push({
+          label: isRtl ? 'متوسط سعر البيع' : 'Average Sale Price',
+          value: formatCurrency(avgSale, currency, lang),
+          color: '#0e7490',
+        });
+      }
 
       const gap = 18;
       const boxW = (A4_CONTENT_WIDTH - gap * (kpis.length - 1)) / kpis.length;
@@ -2626,7 +2725,7 @@ export async function generateProductsReportPdf(
 
         ctx.font = 'bold 22px Cairo, "Plus Jakarta Sans", sans-serif';
         ctx.fillStyle = kpi.color;
-        ctx.fillText(kpi.value, tx, currentY + 60);
+        ctx.fillText(fitText(ctx, kpi.value, boxW - 36), tx, currentY + 60);
         ctx.restore();
       });
 
@@ -2637,8 +2736,8 @@ export async function generateProductsReportPdf(
       ctx.fillStyle = '#0f172a';
       ctx.textAlign = isRtl ? 'right' : 'left';
       const contTitle = isRtl
-        ? `تابع تقرير الأصناف والأسعار — ${profile.name || 'الدفتر الذكي'}`
-        : `Products Catalog Report (Continued) — ${profile.name || 'Daftar Smart'}`;
+        ? `تابع ${resolvedTitle} — ${profile.name || 'الدفتر الذكي'}`
+        : `${resolvedTitle} (Continued) — ${profile.name || 'Daftar Smart'}`;
       ctx.fillText(contTitle, isRtl ? A4_WIDTH - A4_MARGIN_X : A4_MARGIN_X, currentY + 20);
 
       ctx.strokeStyle = '#e2e8f0';
@@ -2690,8 +2789,10 @@ export async function generateProductsReportPdf(
       ctx.lineWidth = 1;
       ctx.strokeRect(A4_MARGIN_X, y, A4_CONTENT_WIDTH, ROW_HEIGHT);
 
+      const qty = Number(p.stockQuantity) || 0;
       const sale = Number(p.defaultSalePrice) || 0;
       const cost = Number(p.defaultCostPrice) || 0;
+      const stockVal = qty * sale;
       const profit = sale - cost;
       const marginPct = cost > 0 && sale > 0 ? (profit / sale) * 100 : null;
 
@@ -2710,6 +2811,10 @@ export async function generateProductsReportPdf(
           fontStr = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
           ctx.font = fontStr;
           cellText = fitText(ctx, p.name, col.width - 28);
+        } else if (col.key === 'quantity') {
+          cellText = String(qty);
+          fontStr = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
+          textColor = qty <= 0 ? '#dc2626' : qty <= 5 ? '#b45309' : '#0f172a';
         } else if (col.key === 'unit') {
           cellText = fitText(ctx, p.unit || '-', col.width - 16);
           textColor = '#475569';
@@ -2724,6 +2829,10 @@ export async function generateProductsReportPdf(
           cellText = formatCurrency(sale, currency, lang);
           textColor = '#047857';
           fontStr = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
+        } else if (col.key === 'stockValue') {
+          cellText = formatCurrency(stockVal, currency, lang);
+          textColor = '#0e7490';
+          fontStr = 'bold 13px Cairo, "Plus Jakarta Sans", sans-serif';
         } else if (col.key === 'margin') {
           if (marginPct !== null) {
             cellText = `${marginPct >= 0 ? '+' : ''}${marginPct.toFixed(1)}%`;
@@ -2740,6 +2849,54 @@ export async function generateProductsReportPdf(
 
         if (col.align === 'center') {
           ctx.textAlign = 'center';
+          ctx.fillText(fitText(ctx, cellText, Math.max(24, col.width - 12)), col.center, y + 27);
+        } else if (col.align === 'right') {
+          ctx.textAlign = 'right';
+          ctx.fillText(fitText(ctx, cellText, Math.max(24, col.width - 24)), col.right - 14, y + 27);
+        } else {
+          ctx.textAlign = 'left';
+          ctx.fillText(fitText(ctx, cellText, Math.max(24, col.width - 24)), col.left + 14, y + 27);
+        }
+      }
+      ctx.restore();
+
+      currentPage.currentY += ROW_HEIGHT;
+    }
+
+    // Draw clean summary totals row when quantity or stockValue is included
+    if (hasQtyCol || hasStockValueCol) {
+      if (currentPage.currentY + ROW_HEIGHT > A4_BOTTOM_LIMIT - 20) {
+        currentPage = startNewPage(false);
+      }
+      const y = currentPage.currentY;
+      const ctx = currentPage.ctx;
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(A4_MARGIN_X, y, A4_CONTENT_WIDTH, ROW_HEIGHT);
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.25;
+      ctx.strokeRect(A4_MARGIN_X, y, A4_CONTENT_WIDTH, ROW_HEIGHT);
+
+      ctx.save();
+      ctx.direction = isRtl ? 'rtl' : 'ltr';
+      ctx.font = 'bold 14px Cairo, "Plus Jakarta Sans", sans-serif';
+
+      for (const col of computedCols) {
+        let cellText = '';
+        let color = '#0f172a';
+        if (col.key === 'name') {
+          cellText = isRtl ? 'الإجمالي الكلي' : 'Grand Total';
+        } else if (col.key === 'quantity') {
+          cellText = String(totalUnits);
+          color = '#0e7490';
+        } else if (col.key === 'stockValue') {
+          cellText = formatCurrency(totalStockValue, currency, lang);
+          color = '#047857';
+        }
+        if (!cellText) continue;
+
+        ctx.fillStyle = color;
+        if (col.align === 'center') {
+          ctx.textAlign = 'center';
           ctx.fillText(cellText, col.center, y + 27);
         } else if (col.align === 'right') {
           ctx.textAlign = 'right';
@@ -2750,7 +2907,6 @@ export async function generateProductsReportPdf(
         }
       }
       ctx.restore();
-
       currentPage.currentY += ROW_HEIGHT;
     }
   }

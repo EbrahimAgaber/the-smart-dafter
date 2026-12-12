@@ -11,6 +11,7 @@ import {
   Camera,
   Printer,
   ArrowUpDown,
+  Minus,
 } from 'lucide-react';
 import { BusinessProfile, Language, Product } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -26,7 +27,7 @@ interface ProductsCatalogModalProps {
   onDeleteProduct: (id: string) => void;
 }
 
-type ProductSort = 'name' | 'price-desc' | 'price-asc';
+type ProductSort = 'name' | 'price-desc' | 'price-asc' | 'stock-desc' | 'stock-asc';
 
 export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
   products,
@@ -51,6 +52,7 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
   const [unit, setUnit] = useState('قطعة');
   const [salePrice, setSalePrice] = useState('');
   const [costPrice, setCostPrice] = useState('');
+  const [stockQuantity, setStockQuantity] = useState('');
   const [barcode, setBarcode] = useState('');
 
   // Barcode Scanner State
@@ -130,6 +132,7 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
     setUnit(isRtl ? 'قطعة' : 'Piece');
     setSalePrice('');
     setCostPrice('');
+    setStockQuantity('0');
     setBarcode('');
     setIsAddModalOpen(true);
   };
@@ -140,8 +143,15 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
     setUnit(p.unit);
     setSalePrice(p.defaultSalePrice.toString());
     setCostPrice(p.defaultCostPrice.toString());
+    setStockQuantity((p.stockQuantity ?? 0).toString());
     setBarcode(p.barcode);
     setIsAddModalOpen(true);
+  };
+
+  const handleAdjustStock = (p: Product, delta: number) => {
+    const current = Number(p.stockQuantity) || 0;
+    const next = Math.max(0, Math.round((current + delta) * 1000) / 1000);
+    onUpdateProduct(p.id, { stockQuantity: next });
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -150,6 +160,7 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
 
     const sp = parseFloat(salePrice) || 0;
     const cp = parseFloat(costPrice) || 0;
+    const sq = Math.max(0, parseFloat(stockQuantity) || 0);
 
     if (editingProduct) {
       onUpdateProduct(editingProduct.id, {
@@ -157,6 +168,7 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
         unit: unit.trim(),
         defaultSalePrice: sp,
         defaultCostPrice: cp,
+        stockQuantity: sq,
         barcode: barcode.trim(),
       });
     } else {
@@ -165,6 +177,7 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
         unit: unit.trim(),
         defaultSalePrice: sp,
         defaultCostPrice: cp,
+        stockQuantity: sq,
         barcode: barcode.trim(),
       });
     }
@@ -185,13 +198,22 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
       .sort((a, b) => {
         if (sortBy === 'price-desc') return (b.defaultSalePrice || 0) - (a.defaultSalePrice || 0);
         if (sortBy === 'price-asc') return (a.defaultSalePrice || 0) - (b.defaultSalePrice || 0);
+        if (sortBy === 'stock-desc') return (b.stockQuantity || 0) - (a.stockQuantity || 0);
+        if (sortBy === 'stock-asc') return (a.stockQuantity || 0) - (b.stockQuantity || 0);
         return a.name.localeCompare(b.name, isRtl ? 'ar' : 'en');
       });
   }, [products, search, sortBy, isRtl]);
 
-  const avgSalePrice = useMemo(() => {
-    if (products.length === 0) return 0;
-    return products.reduce((sum, p) => sum + (Number(p.defaultSalePrice) || 0), 0) / products.length;
+  const inventorySummary = useMemo(() => {
+    const totalUnits = products.reduce((sum, p) => sum + (Number(p.stockQuantity) || 0), 0);
+    const totalValue = products.reduce(
+      (sum, p) => sum + (Number(p.stockQuantity) || 0) * (Number(p.defaultSalePrice) || 0),
+      0
+    );
+    return {
+      totalUnits: Math.round(totalUnits * 1000) / 1000,
+      totalValue,
+    };
   }, [products]);
 
   const calcMarginPct = (p: Product): number | null => {
@@ -220,9 +242,16 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
               <>
                 <span aria-hidden="true">·</span>
                 <span>
-                  {t.avgSalePrice}:{' '}
+                  {t.totalStockUnits}:{' '}
                   <strong className="font-mono tabular-nums text-slate-700">
-                    {formatCurrency(avgSalePrice, currency, lang)}
+                    {inventorySummary.totalUnits}
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {t.inventoryValue}:{' '}
+                  <strong className="font-mono tabular-nums text-cyan-800">
+                    {formatCurrency(inventorySummary.totalValue, currency, lang)}
                   </strong>
                 </span>
               </>
@@ -301,6 +330,8 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
             className="w-full sm:w-auto bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
           >
             <option value="name">{t.sortName}</option>
+            <option value="stock-desc">{isRtl ? 'الأعلى كمية' : 'Stock: High to Low'}</option>
+            <option value="stock-asc">{isRtl ? 'الأقل كمية' : 'Stock: Low to High'}</option>
             <option value="price-desc">{isRtl ? 'الأعلى سعراً' : 'Price: High to Low'}</option>
             <option value="price-asc">{isRtl ? 'الأقل سعراً' : 'Price: Low to High'}</option>
           </select>
@@ -360,6 +391,7 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                 <thead>
                   <tr className="bg-slate-50/90 border-b border-slate-200 text-xs text-slate-500 font-semibold">
                     <th className="py-3 px-4 text-start">{t.productName}</th>
+                    <th className="py-3 px-3 text-center whitespace-nowrap">{t.stockQuantityShort}</th>
                     <th className="py-3 px-3 text-start whitespace-nowrap">{t.unit}</th>
                     <th className="py-3 px-3 text-start whitespace-nowrap">{t.barcode}</th>
                     <th className="py-3 px-3 text-end whitespace-nowrap">{t.costPriceCol}</th>
@@ -374,6 +406,13 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                   {filtered.map((product) => {
                     const margin = calcMarginPct(product);
                     const isDeleting = confirmDeleteId === product.id;
+                    const qty = Number(product.stockQuantity) || 0;
+                    const qtyColor =
+                      qty <= 0
+                        ? 'text-rose-600'
+                        : qty <= 5
+                        ? 'text-amber-700'
+                        : 'text-slate-900';
 
                     return (
                       <tr
@@ -382,6 +421,32 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                       >
                         <td className="py-3.5 px-4 font-semibold text-slate-900">
                           {product.name}
+                        </td>
+                        <td className="py-3 px-3 text-center whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustStock(product, -1)}
+                              disabled={qty <= 0}
+                              aria-label={isRtl ? 'إنقاص الكمية' : 'Decrease stock'}
+                              className="w-7 h-7 rounded-md flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-white disabled:opacity-35 transition-colors cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                            <span
+                              className={`min-w-[36px] text-center text-xs font-bold font-mono tabular-nums ${qtyColor}`}
+                            >
+                              {qty}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleAdjustStock(product, 1)}
+                              aria-label={isRtl ? 'زيادة الكمية' : 'Increase stock'}
+                              className="w-7 h-7 rounded-md flex items-center justify-center text-slate-500 hover:text-cyan-700 hover:bg-white transition-colors cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         </td>
                         <td className="py-3.5 px-3 text-xs text-slate-600 whitespace-nowrap">
                           {product.unit || '—'}
@@ -465,6 +530,13 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
             {filtered.map((product) => {
               const margin = calcMarginPct(product);
               const isDeleting = confirmDeleteId === product.id;
+              const qty = Number(product.stockQuantity) || 0;
+              const qtyColor =
+                qty <= 0
+                  ? 'text-rose-600'
+                  : qty <= 5
+                  ? 'text-amber-700'
+                  : 'text-slate-900';
 
               return (
                 <div
@@ -478,6 +550,10 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                       </h2>
                       <div className="mt-1 flex items-center gap-1.5 text-xs text-slate-500 flex-wrap">
                         <span>{product.unit || '—'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span className={`font-semibold font-mono tabular-nums ${qtyColor}`}>
+                          {t.stockQuantityShort}: {qty}
+                        </span>
                         {product.barcode && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -512,47 +588,75 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2">
-                    {isDeleting ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(null)}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
-                        >
-                          {t.cancel}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeleteProduct(product.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold"
-                        >
-                          {t.confirmDelete}
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenEdit(product)}
-                          className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200/80 inline-flex items-center gap-1.5"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                          <span>{isRtl ? 'تعديل' : 'Edit'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(product.id)}
-                          aria-label={isRtl ? 'حذف الصنف' : 'Delete product'}
-                          className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200/80"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </>
-                    )}
+                  <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                    {/* Quick Stock Stepper on Mobile */}
+                    <div className="inline-flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustStock(product, -1)}
+                        disabled={qty <= 0}
+                        aria-label={isRtl ? 'إنقاص الكمية' : 'Decrease stock'}
+                        className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-slate-600 hover:bg-white disabled:opacity-35 transition-colors"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <span
+                        className={`min-w-[34px] text-center text-xs font-bold font-mono tabular-nums ${qtyColor}`}
+                      >
+                        {qty}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleAdjustStock(product, 1)}
+                        aria-label={isRtl ? 'زيادة الكمية' : 'Increase stock'}
+                        className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-cyan-700 hover:bg-white transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {isDeleting ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-semibold"
+                          >
+                            {t.cancel}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onDeleteProduct(product.id);
+                              setConfirmDeleteId(null);
+                            }}
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold"
+                          >
+                            {t.confirmDelete}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEdit(product)}
+                            className="min-h-[40px] px-3.5 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-semibold border border-slate-200/80 inline-flex items-center gap-1.5"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>{isRtl ? 'تعديل' : 'Edit'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(product.id)}
+                            aria-label={isRtl ? 'حذف الصنف' : 'Delete product'}
+                            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-xl bg-slate-50 hover:bg-rose-50 text-slate-400 hover:text-rose-600 border border-slate-200/80"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -625,6 +729,20 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                      {t.stockQuantity}
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={stockQuantity}
+                      onChange={(e) => setStockQuantity(e.target.value)}
+                      placeholder="0"
+                      className="w-full min-h-[44px] bg-slate-50 text-slate-900 text-sm sm:text-xs font-mono tabular-nums font-bold rounded-xl px-3.5 py-2.5 border border-slate-200 focus:bg-white focus:outline-none focus:border-cyan-600 focus:ring-2 focus:ring-cyan-600/10"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">
                       {t.productUnit}
                     </label>
                     <input
@@ -635,30 +753,31 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
                       className="w-full min-h-[44px] bg-slate-50 text-slate-900 text-sm sm:text-xs rounded-xl px-3.5 py-2.5 border border-slate-200 focus:bg-white focus:outline-none focus:border-cyan-600"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-                      {t.barcode}
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <input
-                        type="text"
-                        value={barcode}
-                        onChange={(e) => setBarcode(e.target.value)}
-                        placeholder="628..."
-                        className="flex-1 min-w-0 min-h-[44px] bg-slate-50 text-slate-900 text-sm sm:text-xs font-mono rounded-xl px-3 py-2.5 border border-slate-200 focus:bg-white focus:outline-none focus:border-cyan-600"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setScanTarget('form');
-                          setIsScanning(true);
-                        }}
-                        title={isRtl ? 'مسح بالكاميرا' : 'Scan'}
-                        className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl border border-slate-200 shrink-0 transition-colors cursor-pointer"
-                      >
-                        <Camera className="w-4 h-4 text-cyan-700" />
-                      </button>
-                    </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                    {t.barcode}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={barcode}
+                      onChange={(e) => setBarcode(e.target.value)}
+                      placeholder="628..."
+                      className="flex-1 min-w-0 min-h-[44px] bg-slate-50 text-slate-900 text-sm sm:text-xs font-mono rounded-xl px-3 py-2.5 border border-slate-200 focus:bg-white focus:outline-none focus:border-cyan-600"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setScanTarget('form');
+                        setIsScanning(true);
+                      }}
+                      title={isRtl ? 'مسح بالكاميرا' : 'Scan'}
+                      className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl border border-slate-200 shrink-0 transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-4 h-4 text-cyan-700" />
+                    </button>
                   </div>
                 </div>
 

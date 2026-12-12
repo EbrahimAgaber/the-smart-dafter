@@ -10,8 +10,11 @@ import {
   ArrowRight,
   ArrowLeft,
   RefreshCw,
+  SlidersHorizontal,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import { BusinessProfile, Language, Product } from '../types';
+import { BusinessProfile, Language, Product, ProductReportColumnKey } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, formatDate } from '../utils/formatters';
 import { generateProductsReportPdf } from '../utils/pdfGenerator';
@@ -25,7 +28,31 @@ interface ProductsReportModalProps {
   onClose: () => void;
 }
 
-type ReportSort = 'name' | 'price-desc' | 'price-asc';
+type ReportSort = 'name' | 'stock-desc' | 'stock-asc' | 'price-desc' | 'price-asc';
+type ReportPreset = 'inventory' | 'price-list' | 'full' | 'custom';
+
+const ALL_COLUMN_ORDER: ProductReportColumnKey[] = [
+  'idx',
+  'name',
+  'quantity',
+  'unit',
+  'barcode',
+  'cost',
+  'sale',
+  'stockValue',
+  'margin',
+];
+
+const PRESET_COLUMNS: Record<Exclude<ReportPreset, 'custom'>, ProductReportColumnKey[]> = {
+  inventory: ['idx', 'name', 'quantity', 'unit'],
+  'price-list': ['idx', 'name', 'unit', 'barcode', 'sale'],
+  full: ['idx', 'name', 'quantity', 'unit', 'barcode', 'cost', 'sale', 'stockValue', 'margin'],
+};
+
+function arraysMatchColumns(a: ProductReportColumnKey[], b: ProductReportColumnKey[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((col, idx) => col === b[idx]);
+}
 
 export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
   allProducts,
@@ -42,7 +69,15 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
   const hasSearchFilter =
     activeSearchQuery.trim().length > 0 && filteredProducts.length !== allProducts.length;
   const [scope, setScope] = useState<'all' | 'filtered'>(hasSearchFilter ? 'filtered' : 'all');
-  const [includeCostAndMargin, setIncludeCostAndMargin] = useState<boolean>(true);
+  const [selectedColumns, setSelectedColumns] = useState<ProductReportColumnKey[]>([
+    'idx',
+    'name',
+    'quantity',
+    'unit',
+    'sale',
+    'stockValue',
+  ]);
+  const [showColumnPicker, setShowColumnPicker] = useState<boolean>(true);
   const [sortBy, setSortBy] = useState<ReportSort>('name');
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
   const [isPreparingBlob, setIsPreparingBlob] = useState(true);
@@ -58,11 +93,9 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
   useEffect(() => {
     document.body.classList.add('printing-a4-report');
 
-    // Lock body scroll while report overlay is open
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
-    // Push a lightweight history entry so iOS swipe-back / Android back button returns cleanly to Products
     let pushedHistory = false;
     try {
       window.history.pushState({ daftarOverlay: 'products-report' }, '');
@@ -101,9 +134,70 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
     };
   }, []);
 
+  const orderedSelectedColumns = useMemo(() => {
+    const set = new Set(selectedColumns);
+    const ordered = ALL_COLUMN_ORDER.filter((key) => set.has(key));
+    return ordered.length > 0 ? ordered : (['name'] as ProductReportColumnKey[]);
+  }, [selectedColumns]);
+
+  const activePreset: ReportPreset = useMemo(() => {
+    if (arraysMatchColumns(orderedSelectedColumns, PRESET_COLUMNS.inventory)) return 'inventory';
+    if (arraysMatchColumns(orderedSelectedColumns, PRESET_COLUMNS['price-list'])) return 'price-list';
+    if (arraysMatchColumns(orderedSelectedColumns, PRESET_COLUMNS.full)) return 'full';
+    return 'custom';
+  }, [orderedSelectedColumns]);
+
+  const applyPreset = (preset: Exclude<ReportPreset, 'custom'>) => {
+    setSelectedColumns([...PRESET_COLUMNS[preset]]);
+  };
+
+  const toggleColumn = (col: ProductReportColumnKey) => {
+    setSelectedColumns((prev) => {
+      const exists = prev.includes(col);
+      if (exists) {
+        if (prev.length <= 1) return prev; // Keep at least 1 column selected
+        return prev.filter((c) => c !== col);
+      }
+      return ALL_COLUMN_ORDER.filter((k) => k === col || prev.includes(k));
+    });
+  };
+
+  const columnOptions: Array<{ key: ProductReportColumnKey; label: string }> = useMemo(
+    () => [
+      { key: 'idx', label: '#' },
+      { key: 'name', label: t.productName },
+      { key: 'quantity', label: t.stockQuantityShort },
+      { key: 'unit', label: t.unit },
+      { key: 'barcode', label: t.barcode },
+      { key: 'cost', label: t.costPriceCol },
+      { key: 'sale', label: t.salePriceCol },
+      { key: 'stockValue', label: t.stockValueCol },
+      { key: 'margin', label: t.profitMargin },
+    ],
+    [t]
+  );
+
+  const hasQtyCol = orderedSelectedColumns.includes('quantity');
+  const hasSaleCol = orderedSelectedColumns.includes('sale');
+  const hasCostCol = orderedSelectedColumns.includes('cost');
+  const hasStockValueCol = orderedSelectedColumns.includes('stockValue');
+  const hasMarginCol = orderedSelectedColumns.includes('margin');
+
+  const dynamicReportTitle = useMemo(() => {
+    if (hasQtyCol && !hasSaleCol && !hasCostCol) {
+      return isRtl ? 'تقرير جرد المخزون' : 'Inventory Stock Count Report';
+    }
+    if (!hasCostCol && !hasMarginCol && hasSaleCol && !hasQtyCol) {
+      return isRtl ? 'قائمة الأسعار الرسمية' : 'Official Price List';
+    }
+    return isRtl ? 'تقرير الأصناف والمخزون' : 'Products & Inventory Report';
+  }, [hasQtyCol, hasSaleCol, hasCostCol, hasMarginCol, isRtl]);
+
   const reportProducts = useMemo(() => {
     const base = scope === 'filtered' && hasSearchFilter ? filteredProducts : allProducts;
     return [...base].sort((a, b) => {
+      if (sortBy === 'stock-desc') return (b.stockQuantity || 0) - (a.stockQuantity || 0);
+      if (sortBy === 'stock-asc') return (a.stockQuantity || 0) - (b.stockQuantity || 0);
       if (sortBy === 'price-desc') return (b.defaultSalePrice || 0) - (a.defaultSalePrice || 0);
       if (sortBy === 'price-asc') return (a.defaultSalePrice || 0) - (b.defaultSalePrice || 0);
       return a.name.localeCompare(b.name, isRtl ? 'ar' : 'en');
@@ -112,6 +206,14 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
 
   const stats = useMemo(() => {
     const total = reportProducts.length;
+    const totalUnits =
+      Math.round(
+        reportProducts.reduce((s, p) => s + (Number(p.stockQuantity) || 0), 0) * 1000
+      ) / 1000;
+    const totalStockValue = reportProducts.reduce(
+      (s, p) => s + (Number(p.stockQuantity) || 0) * (Number(p.defaultSalePrice) || 0),
+      0
+    );
     const avgSale =
       total > 0
         ? reportProducts.reduce((s, p) => s + (Number(p.defaultSalePrice) || 0), 0) / total
@@ -126,8 +228,55 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
             0
           ) / withCost.length
         : null;
-    return { total, avgSale, avgMargin };
+    return { total, totalUnits, totalStockValue, avgSale, avgMargin };
   }, [reportProducts]);
+
+  const summaryKpis = useMemo(() => {
+    const kpis: Array<{ label: string; value: string; toneClass: string }> = [
+      {
+        label: t.totalCatalogItems,
+        value: String(stats.total),
+        toneClass: 'text-slate-900',
+      },
+    ];
+    if (hasQtyCol) {
+      kpis.push({
+        label: t.totalStockUnits,
+        value: String(stats.totalUnits),
+        toneClass: 'text-cyan-800',
+      });
+    }
+    if (hasStockValueCol || (hasQtyCol && hasSaleCol)) {
+      kpis.push({
+        label: t.inventoryValue,
+        value: formatCurrency(stats.totalStockValue, currency, lang),
+        toneClass: 'text-emerald-700',
+      });
+    } else if (hasMarginCol || hasCostCol) {
+      kpis.push({
+        label: t.avgProfitMargin,
+        value: stats.avgMargin !== null ? `${stats.avgMargin.toFixed(1)}%` : '—',
+        toneClass: 'text-emerald-700',
+      });
+    } else if (hasSaleCol) {
+      kpis.push({
+        label: t.avgSalePrice,
+        value: formatCurrency(stats.avgSale, currency, lang),
+        toneClass: 'text-cyan-800',
+      });
+    }
+    return kpis;
+  }, [
+    stats,
+    t,
+    hasQtyCol,
+    hasStockValueCol,
+    hasSaleCol,
+    hasMarginCol,
+    hasCostCol,
+    currency,
+    lang,
+  ]);
 
   const fileName = `${(profile.name || 'Daftar_Smart').replace(/\s+/g, '_')}_Products_A4_${
     new Date().toISOString().split('T')[0]
@@ -145,7 +294,8 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
           profile,
           products: reportProducts,
           lang,
-          includeCostAndMargin,
+          selectedColumns: orderedSelectedColumns,
+          reportTitle: dynamicReportTitle,
           filterNote: scope === 'filtered' && hasSearchFilter ? activeSearchQuery : undefined,
         });
         if (!mounted) return;
@@ -162,7 +312,7 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
       } finally {
         if (mounted) setIsPreparingBlob(false);
       }
-    }, 140);
+    }, 160);
 
     return () => {
       mounted = false;
@@ -171,7 +321,16 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
         URL.revokeObjectURL(createdUrl);
       }
     };
-  }, [profile, reportProducts, lang, includeCostAndMargin, scope, hasSearchFilter, activeSearchQuery]);
+  }, [
+    profile,
+    reportProducts,
+    lang,
+    orderedSelectedColumns,
+    dynamicReportTitle,
+    scope,
+    hasSearchFilter,
+    activeSearchQuery,
+  ]);
 
   const showTempNotice = (msg: string) => {
     setStatusMessage(msg);
@@ -195,7 +354,8 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
       profile,
       products: reportProducts,
       lang,
-      includeCostAndMargin,
+      selectedColumns: orderedSelectedColumns,
+      reportTitle: dynamicReportTitle,
       filterNote: scope === 'filtered' && hasSearchFilter ? activeSearchQuery : undefined,
     });
     const blob = doc.output('blob');
@@ -229,19 +389,10 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
   const handleSharePdf = async () => {
     setStatusMessage(null);
 
-    // Fast path: if pre-generated Blob is ready, call navigator.share SYNCHRONOUSLY inside user gesture (critical for iOS Safari / PWA)
     if (pdfBlob) {
       const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
-      const shareTitle = `${profile.name || t.appName} - ${
-        includeCostAndMargin
-          ? t.productsReportTitle
-          : isRtl
-          ? 'قائمة الأسعار الرسمية'
-          : 'Official Price List'
-      }`;
-      const shareText = isRtl
-        ? `${shareTitle} (${reportProducts.length} ${t.items})`
-        : `${shareTitle} (${reportProducts.length} ${t.items})`;
+      const shareTitle = `${profile.name || t.appName} - ${dynamicReportTitle}`;
+      const shareText = `${shareTitle} (${reportProducts.length} ${t.items})`;
 
       try {
         const canShareFile =
@@ -261,13 +412,10 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
           return;
         }
       } catch (err: any) {
-        if (err?.name === 'AbortError') {
-          return;
-        }
+        if (err?.name === 'AbortError') return;
         console.warn('Direct navigator.share failed, falling back to download:', err);
       }
 
-      // Desktop / unsupported browser fallback: download file immediately and notify user
       triggerBlobDownload(pdfBlob);
       showTempNotice(
         isRtl
@@ -277,7 +425,6 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
       return;
     }
 
-    // Fallback path if user tapped Share before background pre-generation completed
     setIsGeneratingPdf(true);
     try {
       const blob = await getOrBuildPdfBlob();
@@ -290,7 +437,7 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
       if (canShareFile) {
         try {
           await navigator.share({
-            title: t.productsReportTitle,
+            title: dynamicReportTitle,
             files: [pdfFile],
           });
           showTempNotice(
@@ -318,6 +465,156 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
     }
   };
 
+  const renderColumnHeader = (col: ProductReportColumnKey) => {
+    switch (col) {
+      case 'idx':
+        return (
+          <th key={col} className="py-2.5 px-2 text-center font-bold w-10">
+            #
+          </th>
+        );
+      case 'name':
+        return (
+          <th key={col} className="py-2.5 px-2.5 text-start font-bold">
+            {t.productName}
+          </th>
+        );
+      case 'quantity':
+        return (
+          <th key={col} className="py-2.5 px-2.5 text-center font-bold whitespace-nowrap">
+            {t.stockQuantityShort}
+          </th>
+        );
+      case 'unit':
+        return (
+          <th key={col} className="py-2.5 px-2 text-center font-bold whitespace-nowrap">
+            {t.unit}
+          </th>
+        );
+      case 'barcode':
+        return (
+          <th key={col} className="py-2.5 px-2 text-center font-bold whitespace-nowrap">
+            {t.barcode}
+          </th>
+        );
+      case 'cost':
+        return (
+          <th key={col} className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
+            {t.costPriceCol}
+          </th>
+        );
+      case 'sale':
+        return (
+          <th key={col} className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
+            {t.salePriceCol}
+          </th>
+        );
+      case 'stockValue':
+        return (
+          <th key={col} className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
+            {t.stockValueCol}
+          </th>
+        );
+      case 'margin':
+        return (
+          <th key={col} className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
+            {t.profitMargin}
+          </th>
+        );
+    }
+  };
+
+  const renderColumnCell = (col: ProductReportColumnKey, product: Product, idx: number) => {
+    const qty = Number(product.stockQuantity) || 0;
+    const sale = Number(product.defaultSalePrice) || 0;
+    const cost = Number(product.defaultCostPrice) || 0;
+    const stockVal = qty * sale;
+    const marginPct = cost > 0 && sale > 0 ? ((sale - cost) / sale) * 100 : null;
+
+    switch (col) {
+      case 'idx':
+        return (
+          <td key={col} className="py-2.5 px-2 text-center font-mono tabular-nums text-slate-400">
+            {idx + 1}
+          </td>
+        );
+      case 'name':
+        return (
+          <td key={col} className="py-2.5 px-2.5 font-semibold text-slate-900">
+            {product.name}
+          </td>
+        );
+      case 'quantity':
+        return (
+          <td
+            key={col}
+            className={`py-2.5 px-2.5 text-center font-mono tabular-nums font-bold whitespace-nowrap ${
+              qty <= 0 ? 'text-rose-600' : qty <= 5 ? 'text-amber-700' : 'text-slate-900'
+            }`}
+          >
+            {qty}
+          </td>
+        );
+      case 'unit':
+        return (
+          <td key={col} className="py-2.5 px-2 text-center text-slate-600 whitespace-nowrap">
+            {product.unit || '—'}
+          </td>
+        );
+      case 'barcode':
+        return (
+          <td
+            key={col}
+            className="py-2.5 px-2 text-center font-mono tabular-nums text-slate-500 whitespace-nowrap"
+          >
+            {product.barcode || '—'}
+          </td>
+        );
+      case 'cost':
+        return (
+          <td
+            key={col}
+            className="py-2.5 px-2.5 text-end font-mono tabular-nums text-slate-600 whitespace-nowrap"
+          >
+            {cost > 0 ? formatCurrency(cost, currency, lang) : '—'}
+          </td>
+        );
+      case 'sale':
+        return (
+          <td
+            key={col}
+            className="py-2.5 px-2.5 text-end font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap"
+          >
+            {formatCurrency(sale, currency, lang)}
+          </td>
+        );
+      case 'stockValue':
+        return (
+          <td
+            key={col}
+            className="py-2.5 px-2.5 text-end font-mono tabular-nums font-bold text-cyan-800 whitespace-nowrap"
+          >
+            {formatCurrency(stockVal, currency, lang)}
+          </td>
+        );
+      case 'margin':
+        return (
+          <td
+            key={col}
+            className={`py-2.5 px-2.5 text-end font-mono tabular-nums font-semibold whitespace-nowrap ${
+              marginPct === null
+                ? 'text-slate-400'
+                : marginPct >= 0
+                ? 'text-emerald-700'
+                : 'text-rose-600'
+            }`}
+          >
+            {marginPct !== null ? `${marginPct >= 0 ? '+' : ''}${marginPct.toFixed(1)}%` : '—'}
+          </td>
+        );
+    }
+  };
+
   const modalNode = (
     <div
       id="modal-products-report-backdrop"
@@ -333,7 +630,7 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
       }}
     >
       <div className="a4-print-portal-card w-full max-w-5xl h-full sm:h-[94dvh] bg-slate-100 sm:rounded-2xl border-0 sm:border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
-        {/* Safe-Area-Aware Sticky Top Navigation Bar (Always Visible Below iOS Status Bar) */}
+        {/* Safe-Area-Aware Sticky Top Navigation Bar */}
         <div className="no-print safe-top-header sm:pt-0 bg-white border-b border-slate-200 shrink-0">
           <div className="min-h-[56px] px-3 sm:px-6 py-2 flex items-center justify-between gap-2">
             {/* Back Button + Title */}
@@ -354,10 +651,11 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
 
               <div className="min-w-0 flex-1">
                 <h2 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
-                  {t.productsReportTitle}
+                  {dynamicReportTitle}
                 </h2>
                 <p className="text-[11px] text-slate-500 truncate">
-                  {reportProducts.length} {t.items} · A4
+                  {reportProducts.length} {t.items} · {orderedSelectedColumns.length}{' '}
+                  {isRtl ? 'أعمدة' : 'cols'} · A4
                 </p>
               </div>
             </div>
@@ -412,78 +710,149 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
           </div>
         </div>
 
-        {/* Report Configuration Bar (Hidden on Print) */}
-        <div className="no-print bg-white border-b border-slate-200 px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
-          {/* Mode: Internal vs Customer Price List */}
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full sm:w-auto">
-            <button
-              type="button"
-              onClick={() => setIncludeCostAndMargin(true)}
-              className={`flex-1 sm:flex-initial min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer truncate ${
-                includeCostAndMargin
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {isRtl ? 'تقرير إداري (بالتكلفة)' : 'Internal (With Cost)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setIncludeCostAndMargin(false)}
-              className={`flex-1 sm:flex-initial min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer truncate ${
-                !includeCostAndMargin
-                  ? 'bg-white text-slate-900 shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {isRtl ? 'قائمة أسعار للعملاء' : 'Customer Price List'}
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto justify-between sm:justify-end">
-            {/* Scope toggle if filtered */}
-            {hasSearchFilter && (
-              <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
-                <button
-                  type="button"
-                  onClick={() => setScope('filtered')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    scope === 'filtered'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {t.reportScopeFiltered} ({filteredProducts.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScope('all')}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
-                    scope === 'all'
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {t.reportScopeAll} ({allProducts.length})
-                </button>
-              </div>
-            )}
-
-            {/* Sort control */}
-            <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 ms-auto sm:ms-0">
-              <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as ReportSort)}
-                aria-label={t.sortBy}
-                className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+        {/* Report Configuration & Column Customizer Bar (Hidden on Print) */}
+        <div className="no-print bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 space-y-2.5 text-xs shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Quick Presets */}
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-full lg:w-auto overflow-x-auto">
+              <button
+                type="button"
+                onClick={() => applyPreset('inventory')}
+                className={`flex-1 lg:flex-initial min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  activePreset === 'inventory'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <option value="name">{t.sortName}</option>
-                <option value="price-desc">{isRtl ? 'الأعلى سعراً' : 'Price: High to Low'}</option>
-                <option value="price-asc">{isRtl ? 'الأقل سعراً' : 'Price: Low to High'}</option>
-              </select>
+                {t.presetInventoryCount}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('price-list')}
+                className={`flex-1 lg:flex-initial min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  activePreset === 'price-list'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t.presetPriceList}
+              </button>
+              <button
+                type="button"
+                onClick={() => applyPreset('full')}
+                className={`flex-1 lg:flex-initial min-h-[34px] px-2.5 sm:px-3 py-1.5 rounded-lg text-[11px] sm:text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  activePreset === 'full'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {t.presetFullReport}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap w-full lg:w-auto justify-between lg:justify-end">
+              {/* Toggle Custom Column Selector */}
+              <button
+                type="button"
+                onClick={() => setShowColumnPicker((v) => !v)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  showColumnPicker
+                    ? 'bg-cyan-50 border-cyan-200 text-cyan-900'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-700 shrink-0" />
+                <span>{t.customizeColumns}</span>
+                {showColumnPicker ? (
+                  <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+
+              {hasSearchFilter && (
+                <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setScope('filtered')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      scope === 'filtered'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.reportScopeFiltered} ({filteredProducts.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScope('all')}
+                    className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                      scope === 'all'
+                        ? 'bg-white text-slate-900 shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {t.reportScopeAll} ({allProducts.length})
+                  </button>
+                </div>
+              )}
+
+              {/* Sort control */}
+              <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5">
+                <ArrowUpDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as ReportSort)}
+                  aria-label={t.sortBy}
+                  className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none cursor-pointer"
+                >
+                  <option value="name">{t.sortName}</option>
+                  <option value="stock-desc">{isRtl ? 'الأعلى كمية' : 'Stock: High to Low'}</option>
+                  <option value="stock-asc">{isRtl ? 'الأقل كمية' : 'Stock: Low to High'}</option>
+                  <option value="price-desc">{isRtl ? 'الأعلى سعراً' : 'Price: High to Low'}</option>
+                  <option value="price-asc">{isRtl ? 'الأقل سعراً' : 'Price: Low to High'}</option>
+                </select>
+              </div>
             </div>
           </div>
+
+          {/* Interactive Column Checkboxes */}
+          {showColumnPicker && (
+            <div className="pt-2 border-t border-slate-100 space-y-1.5">
+              <p className="text-[11px] text-slate-500">{t.selectColumnsHint}</p>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {columnOptions.map((col) => {
+                  const isChecked = orderedSelectedColumns.includes(col.key);
+                  const isOnlyRemaining = isChecked && orderedSelectedColumns.length <= 1;
+                  return (
+                    <button
+                      key={col.key}
+                      type="button"
+                      disabled={isOnlyRemaining}
+                      onClick={() => toggleColumn(col.key)}
+                      aria-pressed={isChecked}
+                      className={`min-h-[34px] px-2.5 py-1 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-70 ${
+                        isChecked
+                          ? 'bg-cyan-700 border-cyan-700 text-white'
+                          : 'bg-white border-slate-200 text-slate-600 hover:border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded flex items-center justify-center border ${
+                          isChecked
+                            ? 'bg-white/20 border-white/40 text-white'
+                            : 'border-slate-300 bg-slate-50'
+                        }`}
+                      >
+                        {isChecked && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                      </span>
+                      <span>{col.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
 
         {statusMessage && (
@@ -541,11 +910,7 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
 
               <div className="sm:text-end space-y-1">
                 <div className="inline-block px-3 py-1 rounded-md bg-slate-900 text-white text-xs font-bold tracking-wide">
-                  {includeCostAndMargin
-                    ? t.productsReportTitle
-                    : isRtl
-                    ? 'قائمة الأسعار الرسمية'
-                    : 'Official Price List'}
+                  {dynamicReportTitle}
                 </div>
                 <div className="text-xs text-slate-500">
                   {t.createdOn}:{' '}
@@ -561,133 +926,110 @@ export const ProductsReportModal: React.FC<ProductsReportModalProps> = ({
               </div>
             </header>
 
-            {/* A4 Summary Metrics Strip (Compact Grid on Mobile) */}
+            {/* A4 Summary Metrics Strip */}
             <section
               className={`grid gap-2.5 sm:gap-3 ${
-                includeCostAndMargin ? 'grid-cols-3' : 'grid-cols-2'
+                summaryKpis.length === 3
+                  ? 'grid-cols-3'
+                  : summaryKpis.length === 2
+                  ? 'grid-cols-2'
+                  : 'grid-cols-1'
               }`}
             >
-              <div className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                <div className="text-[11px] sm:text-xs text-slate-500 font-medium truncate">
-                  {t.totalCatalogItems}
-                </div>
-                <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-slate-900 mt-1">
-                  {stats.total}
-                </div>
-              </div>
-
-              <div className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
-                <div className="text-[11px] sm:text-xs text-slate-500 font-medium truncate">
-                  {t.avgSalePrice}
-                </div>
-                <div className="text-sm sm:text-lg font-bold font-mono tabular-nums text-cyan-800 mt-1 truncate">
-                  {formatCurrency(stats.avgSale, currency, lang)}
-                </div>
-              </div>
-
-              {includeCostAndMargin && (
-                <div className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+              {summaryKpis.map((kpi) => (
+                <div
+                  key={kpi.label}
+                  className="p-2.5 sm:p-3.5 rounded-xl bg-slate-50 border border-slate-200/80"
+                >
                   <div className="text-[11px] sm:text-xs text-slate-500 font-medium truncate">
-                    {t.avgProfitMargin}
+                    {kpi.label}
                   </div>
-                  <div className="text-base sm:text-lg font-bold font-mono tabular-nums text-emerald-700 mt-1">
-                    {stats.avgMargin !== null ? `${stats.avgMargin.toFixed(1)}%` : '—'}
+                  <div
+                    className={`text-sm sm:text-lg font-bold font-mono tabular-nums mt-1 truncate ${kpi.toneClass}`}
+                  >
+                    {kpi.value}
                   </div>
                 </div>
-              )}
+              ))}
             </section>
 
-            {/* A4 Products Data Table (Cleanly Scrollable on Narrow Phones, Full Width on A4 Print) */}
+            {/* A4 Products Data Table */}
             <section className="space-y-1.5">
-              <div className="no-print sm:hidden text-[11px] text-slate-400">
-                {isRtl
-                  ? 'اسحب الجدول أفقياً لعرض جميع الأعمدة أو شارك التقرير كـ PDF كامل'
-                  : 'Swipe table horizontally to inspect all columns, or share as full A4 PDF'}
-              </div>
+              {orderedSelectedColumns.length > 4 && (
+                <div className="no-print sm:hidden text-[11px] text-slate-400">
+                  {isRtl
+                    ? 'اسحب الجدول أفقياً لعرض جميع الأعمدة أو شارك التقرير كـ PDF كامل'
+                    : 'Swipe table horizontally to inspect all columns, or share as full A4 PDF'}
+                </div>
+              )}
               <div className="overflow-x-auto touch-pan-x rounded-lg border border-slate-200 sm:border-0 print:overflow-visible print:border-0">
-                <table className="w-full min-w-[540px] sm:min-w-0 text-start border-collapse text-xs">
+                <table
+                  className={`w-full text-start border-collapse text-xs ${
+                    orderedSelectedColumns.length > 5 ? 'min-w-[540px] sm:min-w-0' : ''
+                  }`}
+                >
                   <thead>
                     <tr className="bg-slate-900 text-white">
-                      <th className="py-2.5 px-2 text-center font-bold w-9">#</th>
-                      <th className="py-2.5 px-2.5 text-start font-bold">{t.productName}</th>
-                      <th className="py-2.5 px-2 text-center font-bold whitespace-nowrap">{t.unit}</th>
-                      <th className="py-2.5 px-2 text-center font-bold whitespace-nowrap">{t.barcode}</th>
-                      {includeCostAndMargin && (
-                        <th className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
-                          {t.costPriceCol}
-                        </th>
-                      )}
-                      <th className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
-                        {t.salePriceCol}
-                      </th>
-                      {includeCostAndMargin && (
-                        <th className="py-2.5 px-2.5 text-end font-bold whitespace-nowrap">
-                          {t.profitMargin}
-                        </th>
-                      )}
+                      {orderedSelectedColumns.map((col) => renderColumnHeader(col))}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 border-b border-slate-300">
                     {reportProducts.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={includeCostAndMargin ? 7 : 5}
+                          colSpan={orderedSelectedColumns.length}
                           className="py-10 text-center text-slate-500"
                         >
                           {isRtl ? 'لا توجد أصناف لعرضها في التقرير' : 'No products to include in report'}
                         </td>
                       </tr>
                     ) : (
-                      reportProducts.map((product, idx) => {
-                        const sale = Number(product.defaultSalePrice) || 0;
-                        const cost = Number(product.defaultCostPrice) || 0;
-                        const marginPct = cost > 0 && sale > 0 ? ((sale - cost) / sale) * 100 : null;
-
-                        return (
-                          <tr
-                            key={product.id}
-                            className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}
-                          >
-                            <td className="py-2.5 px-2 text-center font-mono tabular-nums text-slate-400">
-                              {idx + 1}
-                            </td>
-                            <td className="py-2.5 px-2.5 font-semibold text-slate-900">
-                              {product.name}
-                            </td>
-                            <td className="py-2.5 px-2 text-center text-slate-600 whitespace-nowrap">
-                              {product.unit || '—'}
-                            </td>
-                            <td className="py-2.5 px-2 text-center font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                              {product.barcode || '—'}
-                            </td>
-                            {includeCostAndMargin && (
-                              <td className="py-2.5 px-2.5 text-end font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                                {cost > 0 ? formatCurrency(cost, currency, lang) : '—'}
-                              </td>
-                            )}
-                            <td className="py-2.5 px-2.5 text-end font-mono tabular-nums font-bold text-emerald-700 whitespace-nowrap">
-                              {formatCurrency(sale, currency, lang)}
-                            </td>
-                            {includeCostAndMargin && (
-                              <td
-                                className={`py-2.5 px-2.5 text-end font-mono tabular-nums font-semibold whitespace-nowrap ${
-                                  marginPct === null
-                                    ? 'text-slate-400'
-                                    : marginPct >= 0
-                                    ? 'text-emerald-700'
-                                    : 'text-rose-600'
-                                }`}
-                              >
-                                {marginPct !== null
-                                  ? `${marginPct >= 0 ? '+' : ''}${marginPct.toFixed(1)}%`
-                                  : '—'}
-                              </td>
-                            )}
-                          </tr>
-                        );
-                      })
+                      reportProducts.map((product, idx) => (
+                        <tr
+                          key={product.id}
+                          className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}
+                        >
+                          {orderedSelectedColumns.map((col) => renderColumnCell(col, product, idx))}
+                        </tr>
+                      ))
                     )}
                   </tbody>
+                  {reportProducts.length > 0 && (hasQtyCol || hasStockValueCol) && (
+                    <tfoot>
+                      <tr className="bg-slate-100 border-t-2 border-slate-300 font-bold text-slate-900">
+                        {orderedSelectedColumns.map((col) => {
+                          if (col === 'name') {
+                            return (
+                              <td key={col} className="py-2.5 px-2.5 text-start">
+                                {isRtl ? 'الإجمالي الكلي' : 'Grand Total'}
+                              </td>
+                            );
+                          }
+                          if (col === 'quantity') {
+                            return (
+                              <td
+                                key={col}
+                                className="py-2.5 px-2.5 text-center font-mono tabular-nums text-cyan-800 whitespace-nowrap"
+                              >
+                                {stats.totalUnits}
+                              </td>
+                            );
+                          }
+                          if (col === 'stockValue') {
+                            return (
+                              <td
+                                key={col}
+                                className="py-2.5 px-2.5 text-end font-mono tabular-nums text-emerald-700 whitespace-nowrap"
+                              >
+                                {formatCurrency(stats.totalStockValue, currency, lang)}
+                              </td>
+                            );
+                          }
+                          return <td key={col} className="py-2.5 px-2" />;
+                        })}
+                      </tr>
+                    </tfoot>
+                  )}
                 </table>
               </div>
             </section>
