@@ -120,7 +120,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end md:items-center justify-center p-0 md:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end md:items-center justify-center safe-bottom-sheet-backdrop md:p-4 overflow-y-auto"
     >
       <motion.div
         id="modal-payment-receipt-container"
@@ -128,7 +128,7 @@ export const PaymentReceiptModal: React.FC<PaymentReceiptModalProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 48, scale: 0.98 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.8 }}
-        className="w-full max-w-md bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-5 space-y-4 shadow-2xl pb-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+1rem))]"
+        className="w-full max-w-md bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-5 space-y-4 shadow-2xl safe-bottom-sheet overflow-y-auto"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">

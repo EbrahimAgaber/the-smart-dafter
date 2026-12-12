@@ -349,7 +349,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-2 md:p-4 overflow-y-auto print:p-0 print:bg-white print:static"
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center safe-modal-backdrop md:p-4 overflow-y-auto print:p-0 print:bg-white print:static"
     >
       <motion.div
         id="modal-statement-pdf-container"
@@ -357,7 +357,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 32, scale: 0.98 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.8 }}
-        className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 p-4 md:p-6 space-y-4 shadow-2xl max-h-[96vh] flex flex-col overflow-hidden print:max-h-none print:shadow-none print:border-none print:p-0"
+        className="w-full max-w-2xl bg-white rounded-3xl border border-slate-200 p-4 md:p-6 space-y-4 shadow-2xl safe-modal-sheet flex flex-col overflow-hidden print:max-h-none print:shadow-none print:border-none print:p-0"
       >
         {/* Top Controls Bar */}
         <div className="no-print flex items-center justify-between border-b border-slate-200 pb-3 shrink-0">
@@ -403,9 +403,10 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
             </button>
 
             <button
+              type="button"
               onClick={onClose}
               aria-label={isRtl ? 'إغلاق' : 'Close'}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl text-slate-400 hover:text-slate-800 transition-colors"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>

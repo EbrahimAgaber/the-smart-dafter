@@ -827,7 +827,7 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end md:items-center justify-center p-0 md:p-4 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end md:items-center justify-center safe-bottom-sheet-backdrop md:p-4 overflow-y-auto"
     >
       <motion.div
         id="modal-invoice-creator-container"
@@ -835,7 +835,7 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 48, scale: 0.98 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.8 }}
-        className="w-full max-w-2xl bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-4 md:p-5 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto flex flex-col pb-[max(1.25rem,calc(env(safe-area-inset-bottom,0px)+1rem))]"
+        className="w-full max-w-2xl bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-4 md:p-5 space-y-4 shadow-2xl safe-bottom-sheet overflow-y-auto flex flex-col"
       >
         {/* Modal Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3 shrink-0">
@@ -2244,13 +2244,16 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-60 bg-black/85 backdrop-blur-xs flex items-end md:items-center justify-center p-0 md:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setIsFullCatalogOpen(false);
+            }}
+            className="fixed inset-0 z-60 bg-black/85 backdrop-blur-xs flex items-end md:items-center justify-center safe-bottom-sheet-backdrop md:p-4"
           >
             <motion.div
               initial={{ y: 80 }}
               animate={{ y: 0 }}
               exit={{ y: 80 }}
-              className="w-full max-w-2xl bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-4 space-y-3.5 shadow-2xl max-h-[90vh] flex flex-col"
+              className="w-full max-w-2xl bg-white rounded-t-3xl md:rounded-3xl border border-slate-200 p-4 space-y-3.5 shadow-2xl safe-bottom-sheet flex flex-col"
             >
               <div className="flex items-center justify-between border-b border-slate-200 pb-3">
                 <div className="flex items-center gap-2">

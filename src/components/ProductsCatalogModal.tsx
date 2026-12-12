@@ -584,14 +584,14 @@ export const ProductsCatalogModal: React.FC<ProductsCatalogModalProps> = ({
             onClick={(e) => {
               if (e.target === e.currentTarget) setIsAddModalOpen(false);
             }}
-            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-end sm:items-center justify-center safe-bottom-sheet-backdrop sm:p-4"
           >
             <motion.div
               initial={{ opacity: 0, y: 32 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 24 }}
               transition={{ duration: 0.18 }}
-              className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-2xl pb-[max(1.5rem,env(safe-area-inset-bottom,0px))]"
+              className="w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5 shadow-2xl safe-bottom-sheet overflow-y-auto"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <h2 className="text-base font-bold text-slate-900">

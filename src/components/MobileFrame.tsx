@@ -7,6 +7,8 @@ import {
   Package,
   Settings,
   Plus,
+  ArrowRight,
+  ArrowLeft,
 } from 'lucide-react';
 import { ActiveTab, Language } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -24,6 +26,8 @@ interface MobileFrameProps {
   businessLogo?: string;
   onQuickNewSale?: () => void;
   showNavigation?: boolean;
+  backLabel?: string;
+  onBack?: () => void;
 }
 
 export const MobileFrame: React.FC<MobileFrameProps> = ({
@@ -39,6 +43,8 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
   businessLogo,
   onQuickNewSale,
   showNavigation = true,
+  backLabel,
+  onBack,
 }) => {
   // Default responsive full-viewport layout across desktop, tablet, and mobile
   const [isMobileChassis] = useState(false);
@@ -73,7 +79,7 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
     <div
       id="app-mobile-root"
       dir={isRtl ? 'rtl' : 'ltr'}
-      className="min-h-screen min-h-[100dvh] w-full bg-[#F8FAFC] text-slate-900 flex flex-col lg:flex-row overflow-x-hidden"
+      className="min-h-screen min-h-[100dvh] w-full bg-[#F8FAFC] text-slate-900 flex flex-col lg:flex-row overflow-x-clip"
       style={{
         fontFamily: isRtl
           ? 'var(--font-cairo), system-ui, sans-serif'
@@ -186,50 +192,67 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
         id="phone-wrapper"
         className="flex-1 min-w-0 flex flex-col min-h-screen min-h-[100dvh] bg-[#F8FAFC] print:bg-white print:min-h-0"
       >
-        {/* Compact Mobile & Tablet Top App Bar (< lg only) */}
+        {/* Compact Mobile & Tablet Top App Bar (< lg only) — Fixed & Safe-Area Aware */}
         {showNavigation && (
           <header
             id="top-control-bar"
-            className="no-print lg:hidden sticky top-0 z-30 h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 flex items-center justify-between gap-3 shrink-0"
+            className="no-print lg:hidden fixed top-0 inset-x-0 z-30 safe-top-header bg-white/95 backdrop-blur-md border-b border-slate-200/80 shrink-0"
           >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-cyan-700 text-white flex items-center justify-center font-bold text-sm overflow-hidden shrink-0">
-                {businessLogo ? (
-                  <img
-                    src={businessLogo}
-                    alt={businessName || t.appName}
-                    className="w-full h-full object-cover"
-                  />
+            <div className="h-14 px-3.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 min-w-0">
+                {onBack ? (
+                  <button
+                    type="button"
+                    id="btn-header-mobile-back"
+                    onClick={onBack}
+                    aria-label={backLabel || (isRtl ? 'رجوع' : 'Back')}
+                    className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {isRtl ? <ArrowRight className="w-4 h-4 shrink-0" /> : <ArrowLeft className="w-4 h-4 shrink-0" />}
+                    <span className="truncate max-w-[140px]">{backLabel || (isRtl ? 'رجوع' : 'Back')}</span>
+                  </button>
                 ) : (
-                  <span>{(businessName || t.appName).charAt(0)}</span>
+                  <>
+                    <div className="w-8 h-8 rounded-lg bg-cyan-700 text-white flex items-center justify-center font-bold text-sm overflow-hidden shrink-0">
+                      {businessLogo ? (
+                        <img
+                          src={businessLogo}
+                          alt={businessName || t.appName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <span>{(businessName || t.appName).charAt(0)}</span>
+                      )}
+                    </div>
+                    <span className="text-sm font-bold text-slate-900 truncate whitespace-nowrap">
+                      {businessName || t.appName}
+                    </span>
+                  </>
                 )}
               </div>
-              <span className="text-sm font-bold text-slate-900 truncate whitespace-nowrap">
-                {businessName || t.appName}
-              </span>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={onToggleLang}
-                aria-label={isRtl ? 'Switch to English' : 'التبديل إلى العربية'}
-                className="min-h-[40px] px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
-              >
-                <Globe className="w-3.5 h-3.5 text-cyan-700" />
-                <span>{isRtl ? 'EN' : 'عربي'}</span>
-              </button>
-
-              {onQuickNewSale && (
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={onQuickNewSale}
-                  className="min-h-[40px] px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 active:scale-95 text-white text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap shrink-0"
+                  onClick={onToggleLang}
+                  aria-label={isRtl ? 'Switch to English' : 'التبديل إلى العربية'}
+                  className="min-h-[40px] px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isRtl ? 'فاتورة' : 'Sale'}</span>
+                  <Globe className="w-3.5 h-3.5 text-cyan-700" />
+                  <span>{isRtl ? 'EN' : 'عربي'}</span>
                 </button>
-              )}
+
+                {onQuickNewSale && (
+                  <button
+                    type="button"
+                    onClick={onQuickNewSale}
+                    className="min-h-[40px] px-3 py-1.5 rounded-xl bg-cyan-700 hover:bg-cyan-800 active:scale-95 text-white text-xs font-bold transition-all flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isRtl ? 'فاتورة' : 'Sale'}</span>
+                  </button>
+                )}
+              </div>
             </div>
           </header>
         )}
@@ -237,7 +260,9 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
         {/* Scrollable Primary Viewport */}
         <div
           id="mobile-content-area"
-          className="flex-1 w-full max-w-5xl lg:max-w-6xl mx-auto pb-24 lg:pb-10 print:max-w-none print:pb-0"
+          className={`flex-1 w-full max-w-5xl lg:max-w-6xl mx-auto pb-24 lg:pb-10 print:max-w-none print:pb-0 print:pt-0 ${
+            showNavigation ? 'safe-main-offset' : 'safe-top-header'
+          }`}
         >
           {children}
         </div>

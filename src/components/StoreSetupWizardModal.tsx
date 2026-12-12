@@ -77,9 +77,9 @@ export const StoreSetupWizardModal: React.FC<StoreSetupWizardModalProps> = ({
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
       onClick={(e) => {
-        if (e.target === e.currentTarget && currentProfile.name) onClose();
+        if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center p-3 md:p-6 overflow-y-auto"
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-center justify-center safe-modal-backdrop md:p-6 overflow-y-auto"
     >
       <motion.div
         id="modal-store-setup-container"
@@ -87,7 +87,7 @@ export const StoreSetupWizardModal: React.FC<StoreSetupWizardModalProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 32, scale: 0.98 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.8 }}
-        className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-5 md:p-6 space-y-5 shadow-2xl overflow-hidden"
+        className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-5 md:p-6 space-y-5 shadow-2xl safe-modal-sheet overflow-y-auto"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">
@@ -109,15 +109,14 @@ export const StoreSetupWizardModal: React.FC<StoreSetupWizardModalProps> = ({
               </p>
             </div>
           </div>
-          {currentProfile.name && (
-            <button
-              onClick={onClose}
-              aria-label={isRtl ? 'إغلاق' : 'Close'}
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-900 transition-colors"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={isRtl ? 'إغلاق' : 'Close'}
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
         </div>
 
         {/* Step 1: Store & Owner Details */}

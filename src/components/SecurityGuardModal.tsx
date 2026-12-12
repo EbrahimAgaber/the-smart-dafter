@@ -89,7 +89,7 @@ export const SecurityGuardModal: React.FC<SecurityGuardModalProps> = ({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-xs flex items-center justify-center p-3 md:p-6 overflow-y-auto"
+      className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-xs flex items-center justify-center safe-modal-backdrop md:p-6 overflow-y-auto"
     >
       <motion.div
         id="modal-security-guard-container"
@@ -97,7 +97,7 @@ export const SecurityGuardModal: React.FC<SecurityGuardModalProps> = ({
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 32, scale: 0.98 }}
         transition={{ type: 'spring', damping: 28, stiffness: 340, mass: 0.8 }}
-        className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-5 md:p-6 space-y-4 shadow-2xl overflow-hidden"
+        className="w-full max-w-md bg-white rounded-3xl border border-slate-200 p-5 md:p-6 space-y-4 shadow-2xl safe-modal-sheet overflow-y-auto"
       >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 pb-3">

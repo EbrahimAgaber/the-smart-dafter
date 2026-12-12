@@ -69,6 +69,43 @@
 }
 
 /* ============================================================================
+   iOS & Mobile Safe-Area Utilities (Notch / Dynamic Island / Home Indicator)
+   ============================================================================ */
+.safe-top-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-main-offset {
+  padding-top: calc(3.5rem + env(safe-area-inset-top, 0px));
+}
+
+@media (min-width: 1024px) {
+  .safe-main-offset {
+    padding-top: 0px;
+  }
+}
+
+.safe-modal-backdrop {
+  padding-top: max(0.75rem, env(safe-area-inset-top, 0px));
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+  padding-left: max(0.5rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.5rem, env(safe-area-inset-right, 0px));
+}
+
+.safe-modal-sheet {
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 1.5rem);
+}
+
+.safe-bottom-sheet-backdrop {
+  padding-top: max(1rem, env(safe-area-inset-top, 0px));
+}
+
+.safe-bottom-sheet {
+  max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 1rem);
+  padding-bottom: max(1.25rem, calc(env(safe-area-inset-bottom, 0px) + 0.75rem));
+}
+
+/* ============================================================================
    A4 Print Stylesheet - Crisp, borderless multi-page printing for Reports & PDFs
    ============================================================================ */
 @page {

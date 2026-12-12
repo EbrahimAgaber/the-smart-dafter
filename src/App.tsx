@@ -119,6 +119,63 @@ export default function App() {
     localStorage.setItem('daftar_smart_lang', lang);
   }, [lang]);
 
+  // Global keyboard Escape + mobile/browser Back button support so user is never trapped in any modal or sub-page
+  const hasOpenModal = activeModal !== null;
+  const hasSelectedLedger = selectedPartyForLedger !== null;
+
+  useEffect(() => {
+    if (!hasOpenModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setActiveModal(null);
+        setEditingTransaction(null);
+        setActiveTxForPdf(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [hasOpenModal]);
+
+  // Push lightweight history state when entering a sub-view or opening a modal
+  useEffect(() => {
+    if (!hasOpenModal && !hasSelectedLedger) return;
+    const tag = hasOpenModal ? `modal:${activeModal}` : `ledger:${selectedPartyForLedger?.id}`;
+    try {
+      if (window.history.state?.daftarNav !== tag) {
+        window.history.pushState({ daftarNav: tag }, '');
+      }
+    } catch {
+      // Ignore in sandboxed iframe environments
+    }
+  }, [hasOpenModal, hasSelectedLedger, activeModal, selectedPartyForLedger?.id]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (activeModal !== null) {
+        setActiveModal(null);
+        setEditingTransaction(null);
+        setActiveTxForPdf(null);
+        return;
+      }
+      if (selectedPartyForLedger !== null) {
+        setSelectedPartyForLedger(null);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [activeModal, selectedPartyForLedger]);
+
+  const handleSelectTab = useCallback((tab: ActiveTab) => {
+    setActiveModal(null);
+    setEditingTransaction(null);
+    setActiveTxForPdf(null);
+    setSelectedPartyForLedger(null);
+    setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, []);
+
   // Prompt setup wizard if fresh start and app is activated
   useEffect(() => {
     if (licenseStatus.isActive && !profile.name) {
@@ -528,23 +585,25 @@ export default function App() {
       onToggleLang={handleToggleLang}
       onOpenPhonePairing={() => setActiveModal('phone-pairing')}
       activeTab={activeTab}
-      onSelectTab={(tab) => {
-        setSelectedPartyForLedger(null);
-        setActiveTab(tab);
-      }}
+      onSelectTab={handleSelectTab}
       receivablesCount={activeDebtorsCount}
       businessName={profile.name}
       businessLogo={profile.logoBase64}
       onQuickNewSale={licenseStatus.isActive ? () => handleOpenSaleModal(null) : undefined}
       showNavigation={licenseStatus.isActive}
+      backLabel={
+        selectedPartyForLedger
+          ? lang === 'ar'
+            ? 'الحسابات'
+            : 'Directory'
+          : undefined
+      }
+      onBack={selectedPartyForLedger ? () => setSelectedPartyForLedger(null) : undefined}
       bottomBar={
         !licenseStatus.isActive ? undefined : (
           <BottomNavigation
             activeTab={activeTab}
-            onSelectTab={(tab) => {
-              setSelectedPartyForLedger(null);
-              setActiveTab(tab);
-            }}
+            onSelectTab={handleSelectTab}
             lang={lang}
             receivablesCount={activeDebtorsCount}
           />
