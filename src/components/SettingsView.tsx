@@ -26,6 +26,7 @@ import {
   Cloud,
   CloudUpload,
   CloudDownload,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { BusinessProfile, Language, CloudSyncStatus } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -47,6 +48,7 @@ interface SettingsViewProps {
   onOpenStoreSetup?: () => void;
   onOpenSecurityGuard?: () => void;
   onOpenKeyGenerator?: () => void;
+  onOpenCsvImportExport?: () => void;
 }
 
 type SettingsSection = 'profile' | 'data' | 'system';
@@ -63,6 +65,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onOpenStoreSetup,
   onOpenSecurityGuard,
   onOpenKeyGenerator,
+  onOpenCsvImportExport,
 }) => {
   const t = getTranslation(lang);
   const isRtl = lang === 'ar';
@@ -939,6 +942,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     <span>{t.importBackup}</span>
                   </button>
                 </div>
+
+                {onOpenCsvImportExport && (
+                  <button
+                    type="button"
+                    id="btn-open-csv-import-export"
+                    onClick={onOpenCsvImportExport}
+                    className="w-full min-h-[44px] px-3.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+                    <span>
+                      {isRtl
+                        ? 'استيراد وتصدير Excel / CSV (العملاء والأصناف)'
+                        : 'Excel / CSV Import & Export (Parties & Products)'}
+                    </span>
+                  </button>
+                )}
               </div>
 
               <div className="pt-4 border-t border-slate-100">

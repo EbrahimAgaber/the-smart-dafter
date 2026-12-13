@@ -10,6 +10,7 @@ import {
 import { formatCurrency, formatDate, sanitizePhoneNumber } from './formatters';
 import { getDocumentNaming, isSaleType, isSupplyType } from './messageEngine';
 import { verifyPdfBlobIntegrity, formatBlobSize, type PdfIntegrityResult, type IntegrityCheckStatus } from './pdfIntegrity';
+import { buildChronologicalLedger, getLocalDateString } from './ledgerMath';
 
 export interface PdfExportResult {
   success: boolean;
@@ -275,19 +276,10 @@ export async function generateStatementPdf(
     }
   }
 
-  // 1. Prepare sorted ledger rows with running balance
-  const filtered = transactions.filter((tx) => {
-    const txDate = tx.date ? tx.date.split('T')[0] : '';
-    if (startDate && txDate < startDate) return false;
-    if (endDate && txDate > endDate) return false;
-    return true;
-  });
+  // 1. Build chronological statement rows via single source of truth (includes RETURN_SALE & carried-forward opening balance)
+  const computedLedger = buildChronologicalLedger(party, transactions, startDate, endDate);
+  let rolling = computedLedger.carriedForwardBalance;
 
-  const sortedAsc = [...filtered].sort(
-    (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-  );
-
-  let rolling = Number(party.openingBalance) || 0;
   const rows: Array<{
     index: number;
     date: string;
@@ -301,45 +293,24 @@ export async function generateStatementPdf(
   if (rolling !== 0) {
     rows.push({
       index: 0,
-      date: startDate || (party.createdAt ? party.createdAt.split('T')[0] : '-'),
+      date: startDate || (party.createdAt ? getLocalDateString(party.createdAt) : '-'),
       ref: '-',
-      desc: isRtl ? 'رصيد افتتاحي سابق' : 'Opening Balance',
+      desc: startDate
+        ? (isRtl ? 'رصيد مرحّل قبل الفترة' : 'Balance Brought Forward')
+        : (isRtl ? 'رصيد افتتاحي سابق' : 'Opening Balance'),
       debit: rolling > 0 ? (isCustomer ? rolling : 0) : (isCustomer ? 0 : Math.abs(rolling)),
       credit: rolling > 0 ? (isCustomer ? 0 : rolling) : (isCustomer ? Math.abs(rolling) : 0),
       runningBalance: Math.round(rolling * 100) / 100,
     });
   }
 
-  let totalDebit = 0;
-  let totalCredit = 0;
+  const totalDebit = computedLedger.totalDebit;
+  const totalCredit = computedLedger.totalCredit;
 
-  for (let i = 0; i < sortedAsc.length; i++) {
-    const tx = sortedAsc[i];
-    let debit = 0;
-    let credit = 0;
-
-    if (!tx.isVoided) {
-      if (isCustomer) {
-        if (isSaleType(tx.type)) {
-          debit = Math.max(0, tx.totalAmount - tx.paidAmount);
-          rolling += debit;
-        } else if (tx.type === 'PAYMENT_RECEIVED') {
-          credit = tx.paidAmount;
-          rolling -= credit;
-        }
-      } else {
-        if (isSupplyType(tx.type)) {
-          credit = Math.max(0, tx.totalAmount - tx.paidAmount);
-          rolling += credit;
-        } else if (tx.type === 'PAYMENT_PAID') {
-          debit = tx.paidAmount;
-          rolling -= debit;
-        }
-      }
-    }
-
-    totalDebit += debit;
-    totalCredit += credit;
+  for (let i = 0; i < computedLedger.rows.length; i++) {
+    const entry = computedLedger.rows[i];
+    const tx = entry.transaction;
+    rolling = entry.runningBalance;
 
     let desc = tx.notes;
     if (!desc) {
@@ -356,12 +327,12 @@ export async function generateStatementPdf(
 
     rows.push({
       index: i + 1,
-      date: tx.date ? tx.date.split('T')[0] : '-',
+      date: tx.date ? getLocalDateString(tx.date) : '-',
       ref: tx.receiptNumber || '-',
       desc,
-      debit,
-      credit,
-      runningBalance: Math.round(rolling * 100) / 100,
+      debit: entry.debit,
+      credit: entry.credit,
+      runningBalance: entry.runningBalance,
     });
   }
 

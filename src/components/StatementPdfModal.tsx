@@ -20,6 +20,7 @@ import type { jsPDF } from 'jspdf';
 import { generateStatementPdf, shareOrDownloadPdf } from '../utils/pdfGenerator';
 import { sharePdfToWhatsApp } from '../utils/whatsappShare';
 import { getDocumentNaming, isSaleType, isSupplyType } from '../utils/messageEngine';
+import { buildChronologicalLedger } from '../utils/ledgerMath';
 
 interface StatementPdfModalProps {
   party: Party;
@@ -49,57 +50,25 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
   const [startDate, setStartDate] = useState<string>('');
   const [endDate, setEndDate] = useState<string>('');
 
-  // Filter transactions by date range
-  const filteredTransactions = useMemo(() => {
-    return transactions.filter((tx) => {
-      const txDate = tx.date ? tx.date.split('T')[0] : '';
-      if (startDate && txDate < startDate) return false;
-      if (endDate && txDate > endDate) return false;
-      return true;
-    });
-  }, [transactions, startDate, endDate]);
-
-  // Compute ascending ledger entries with rolling running balances
-  const statementRows = useMemo(() => {
-    const sortedAsc = [...filteredTransactions].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
+  // Compute ascending ledger entries with exact carried-forward balance & RETURN_SALE support
+  const computedLedger = useMemo(() => {
+    return buildChronologicalLedger(
+      party,
+      transactions,
+      startDate || undefined,
+      endDate || undefined
     );
+  }, [party, transactions, startDate, endDate]);
 
-    let rolling = Number(party.openingBalance) || 0;
-    return sortedAsc.map((tx, index) => {
-      let debit = 0;
-      let credit = 0;
-
-      if (!tx.isVoided) {
-        if (isCustomer) {
-          if (isSaleType(tx.type)) {
-            debit = Math.max(0, tx.totalAmount - tx.paidAmount);
-            rolling += debit;
-          } else if (tx.type === 'PAYMENT_RECEIVED') {
-            credit = tx.paidAmount;
-            rolling -= credit;
-          }
-        } else {
-          // Distributor
-          if (isSupplyType(tx.type)) {
-            credit = Math.max(0, tx.totalAmount - tx.paidAmount);
-            rolling += credit;
-          } else if (tx.type === 'PAYMENT_PAID') {
-            debit = tx.paidAmount;
-            rolling -= debit;
-          }
-        }
-      }
-
-      return {
-        index: index + 1,
-        tx,
-        debit,
-        credit,
-        runningBalance: Math.round(rolling * 100) / 100,
-      };
-    });
-  }, [filteredTransactions, isCustomer, party.openingBalance]);
+  const statementRows = useMemo(() => {
+    return computedLedger.rows.map((row, index) => ({
+      index: index + 1,
+      tx: row.transaction,
+      debit: row.debit,
+      credit: row.credit,
+      runningBalance: row.runningBalance,
+    }));
+  }, [computedLedger]);
 
   const pdfFileName = `${profile.name.replace(/\s+/g, '_')}_Statement_${party.name.replace(/\s+/g, '_')}.pdf`;
 
@@ -113,7 +82,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         const doc = await generateStatementPdf({
           profile,
           party,
-          transactions: filteredTransactions,
+          transactions,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           lang,
@@ -136,7 +105,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         URL.revokeObjectURL(activeUrl);
       }
     };
-  }, [party, filteredTransactions, startDate, endDate, profile, lang]);
+  }, [party, transactions, startDate, endDate, profile, lang]);
 
   const handleDownloadPdf = async () => {
     setIsGenerating(true);
@@ -153,7 +122,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         const doc = await generateStatementPdf({
           profile,
           party,
-          transactions: filteredTransactions,
+          transactions,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           lang,
@@ -182,7 +151,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         doc = await generateStatementPdf({
           profile,
           party,
-          transactions: filteredTransactions,
+          transactions,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           lang,
@@ -221,7 +190,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         doc = await generateStatementPdf({
           profile,
           party,
-          transactions: filteredTransactions,
+          transactions,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           lang,
@@ -280,7 +249,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
         doc = await generateStatementPdf({
           profile,
           party,
-          transactions: filteredTransactions,
+          transactions,
           startDate: startDate || undefined,
           endDate: endDate || undefined,
           lang,
@@ -451,7 +420,7 @@ export const StatementPdfModal: React.FC<StatementPdfModalProps> = ({
             )}
           </div>
           <span className="text-[11px] text-slate-500 font-mono font-medium">
-            {filteredTransactions.length} {isRtl ? 'معاملة مسجلة' : 'transactions'}
+            {statementRows.length} {isRtl ? 'معاملة مسجلة' : 'transactions'}
           </span>
         </div>
 

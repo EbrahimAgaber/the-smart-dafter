@@ -16,6 +16,7 @@ import {
 import { BusinessProfile, Expense, Language, Transaction, DailyClosingSession } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, formatDate } from '../utils/formatters';
+import { getLocalDateString, isSameLocalDate } from '../utils/ledgerMath';
 
 interface DailyClosingModalProps {
   profile: BusinessProfile;
@@ -52,13 +53,13 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
   const [closingNotes, setClosingNotes] = useState<string>('');
   const [isSaved, setIsSaved] = useState(false);
 
-  // Today's date YYYY-MM-DD
-  const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
+  // Today's local calendar date YYYY-MM-DD (prevents UTC midnight rollover bugs)
+  const todayStr = useMemo(() => getLocalDateString(), []);
 
-  // Filter today's non-voided transactions
+  // Filter today's non-voided transactions using local calendar day
   const todaysTx = useMemo(() => {
     return transactions.filter(
-      (tx) => !tx.isVoided && tx.type !== 'QUOTATION' && tx.date.startsWith(todayStr)
+      (tx) => !tx.isVoided && tx.type !== 'QUOTATION' && isSameLocalDate(tx.date, todayStr)
     );
   }, [transactions, todayStr]);
 
@@ -96,7 +97,10 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
     return todaysTx
       .filter(
         (tx) =>
-          (tx.type === 'PAYMENT_PAID' || tx.type === 'SUPPLY_CREDIT' || tx.type === 'SUPPLY_CASH') &&
+          (tx.type === 'PAYMENT_PAID' ||
+            tx.type === 'SUPPLY_CREDIT' ||
+            tx.type === 'SUPPLY_CASH' ||
+            tx.type === 'RETURN_SALE') &&
           (tx.paymentMethod === 'CASH' || !tx.paymentMethod) &&
           tx.paidAmount > 0
       )

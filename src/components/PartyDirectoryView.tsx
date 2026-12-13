@@ -15,6 +15,7 @@ import {
   X,
   Contact,
   RotateCcw,
+  GitMerge,
 } from 'lucide-react';
 import { BusinessProfile, Language, Party, PartyType } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -29,6 +30,8 @@ interface PartyDirectoryViewProps {
   onSelectPartyLedger: (party: Party) => void;
   onOpenReceivePaymentForParty: (party: Party) => void;
   onOpenNewSaleForParty: (party: Party) => void;
+  onOpenBulkStatements?: () => void;
+  onOpenPartyMerge?: () => void;
   onAddParty: (party: Omit<Party, 'id' | 'currentBalance' | 'createdAt'>) => void;
   onUpdateParty: (id: string, updates: Partial<Party>) => void;
   onDeleteParty: (id: string) => void;
@@ -41,6 +44,8 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
   initialRegion,
   onSelectPartyLedger,
   onOpenReceivePaymentForParty,
+  onOpenBulkStatements,
+  onOpenPartyMerge,
   onAddParty,
   onUpdateParty,
   onDeleteParty,
@@ -273,12 +278,38 @@ export const PartyDirectoryView: React.FC<PartyDirectoryViewProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {onOpenBulkStatements && activeSegment === 'CUSTOMER' && (
+            <button
+              type="button"
+              id="btn-open-bulk-statements"
+              onClick={onOpenBulkStatements}
+              title={isRtl ? 'كشوفات التحصيل الجماعية حسب الأحياء' : 'Bulk Collection Statements'}
+              className="min-h-[42px] px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-cyan-700" />
+              <span className="hidden md:inline">{isRtl ? 'كشوفات التحصيل' : 'Statements'}</span>
+            </button>
+          )}
+
+          {onOpenPartyMerge && parties.length >= 2 && (
+            <button
+              type="button"
+              id="btn-open-party-merge"
+              onClick={onOpenPartyMerge}
+              title={isRtl ? 'دمج الحسابات المكررة' : 'Merge Duplicate Accounts'}
+              className="min-h-[42px] px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <GitMerge className="w-4 h-4 text-amber-600" />
+              <span className="hidden md:inline">{isRtl ? 'دمج مكرر' : 'Merge'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleImportContact}
             title={isRtl ? 'استيراد من جهات الاتصال' : 'Import from Contacts'}
-            className="min-h-[42px] px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+            className="min-h-[42px] px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold border border-slate-200 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Contact className="w-4 h-4 text-cyan-700" />
             <span className="hidden sm:inline">{isRtl ? 'جهات الاتصال' : 'Contacts'}</span>

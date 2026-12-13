@@ -29,6 +29,7 @@ import {
 } from '../utils/formatters';
 import { getDocumentNaming, isSaleType, isSupplyType } from '../utils/messageEngine';
 import { getAvatarColorClass } from '../utils/speechFeedback';
+import { buildChronologicalLedger, getLocalDateString } from '../utils/ledgerMath';
 
 interface PartyLedgerViewProps {
   party: Party;
@@ -73,43 +74,8 @@ export const PartyLedgerView: React.FC<PartyLedgerViewProps> = ({
   const [editNotice, setEditNotice] = useState<string | null>(null);
 
   const chronologicalEntries = useMemo(() => {
-    const sortedAsc = [...transactions].sort(
-      (a, b) => new Date(a.date).getTime() - new Date(b.date).getTime()
-    );
-
-    let rolling = Number(party.openingBalance) || 0;
-    return sortedAsc.map((tx) => {
-      let debit = 0;
-      let credit = 0;
-
-      if (!tx.isVoided) {
-        if (isCustomer) {
-          if (isSaleType(tx.type)) {
-            debit = Math.max(0, tx.totalAmount - tx.paidAmount);
-            rolling += debit;
-          } else if (tx.type === 'PAYMENT_RECEIVED') {
-            credit = tx.paidAmount;
-            rolling -= credit;
-          }
-        } else {
-          if (isSupplyType(tx.type)) {
-            credit = Math.max(0, tx.totalAmount - tx.paidAmount);
-            rolling += credit;
-          } else if (tx.type === 'PAYMENT_PAID') {
-            debit = tx.paidAmount;
-            rolling -= debit;
-          }
-        }
-      }
-
-      return {
-        transaction: tx,
-        debit,
-        credit,
-        runningBalance: Math.round(rolling * 100) / 100,
-      };
-    });
-  }, [transactions, isCustomer, party.openingBalance]);
+    return buildChronologicalLedger(party, transactions).rows;
+  }, [transactions, party]);
 
   const displayEntries = useMemo(() => {
     let list = [...chronologicalEntries].reverse();
@@ -134,12 +100,12 @@ export const PartyLedgerView: React.FC<PartyLedgerViewProps> = ({
 
     if (dateFilter !== 'ALL') {
       const now = new Date();
-      const todayStr = now.toISOString().split('T')[0];
-      const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
-      const thirtyDaysAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+      const todayStr = getLocalDateString(now);
+      const sevenDaysAgo = getLocalDateString(new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000));
+      const thirtyDaysAgo = getLocalDateString(new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000));
 
       list = list.filter((e) => {
-        const txDate = e.transaction.date ? e.transaction.date.split('T')[0] : '';
+        const txDate = e.transaction.date ? getLocalDateString(e.transaction.date) : '';
         if (dateFilter === 'TODAY') return txDate === todayStr;
         if (dateFilter === 'THIS_WEEK') return txDate >= sevenDaysAgo;
         if (dateFilter === 'THIS_MONTH') return txDate >= thirtyDaysAgo;
