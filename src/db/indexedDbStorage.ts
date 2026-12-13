@@ -1,13 +1,16 @@
-import { BusinessProfile, Party, Product, Transaction } from '../types';
+import { BusinessProfile, DailyClosingSession, Expense, Party, Product, StockMovement, Transaction } from '../types';
 
 const DB_NAME = 'daftar_smart_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface StoredData {
   parties: Party[];
   products: Product[];
   transactions: Transaction[];
   profile: BusinessProfile;
+  expenses?: Expense[];
+  stockMovements?: StockMovement[];
+  dailyClosings?: DailyClosingSession[];
 }
 
 export class IndexedDBStorage {
@@ -40,6 +43,15 @@ export class IndexedDBStorage {
             txStore.createIndex('partyId', 'partyId', { unique: false });
             txStore.createIndex('date', 'date', { unique: false });
           }
+          if (!db.objectStoreNames.contains('expenses')) {
+            const expStore = db.createObjectStore('expenses', { keyPath: 'id' });
+            expStore.createIndex('date', 'date', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('stockMovements')) {
+            const smStore = db.createObjectStore('stockMovements', { keyPath: 'id' });
+            smStore.createIndex('productId', 'productId', { unique: false });
+            smStore.createIndex('date', 'date', { unique: false });
+          }
           if (!db.objectStoreNames.contains('metadata')) {
             db.createObjectStore('metadata', { keyPath: 'key' });
           }
@@ -66,7 +78,11 @@ export class IndexedDBStorage {
 
     return new Promise((resolve) => {
       try {
-        const tx = db.transaction(['parties', 'products', 'transactions', 'metadata'], 'readwrite');
+        const storeNames = ['parties', 'products', 'transactions', 'metadata'];
+        if (db.objectStoreNames.contains('expenses')) storeNames.push('expenses');
+        if (db.objectStoreNames.contains('stockMovements')) storeNames.push('stockMovements');
+
+        const tx = db.transaction(storeNames, 'readwrite');
 
         tx.onerror = () => resolve(false);
         tx.oncomplete = () => resolve(true);
@@ -92,9 +108,30 @@ export class IndexedDBStorage {
           txStore.put(t);
         }
 
-        // Profile metadata
+        // Expenses
+        if (db.objectStoreNames.contains('expenses') && Array.isArray(data.expenses)) {
+          const expStore = tx.objectStore('expenses');
+          expStore.clear();
+          for (const exp of data.expenses) {
+            expStore.put(exp);
+          }
+        }
+
+        // Stock Movements
+        if (db.objectStoreNames.contains('stockMovements') && Array.isArray(data.stockMovements)) {
+          const smStore = tx.objectStore('stockMovements');
+          smStore.clear();
+          for (const sm of data.stockMovements) {
+            smStore.put(sm);
+          }
+        }
+
+        // Profile & Daily Closings metadata
         const metaStore = tx.objectStore('metadata');
         metaStore.put({ key: 'profile', value: data.profile });
+        if (Array.isArray(data.dailyClosings)) {
+          metaStore.put({ key: 'dailyClosings', value: data.dailyClosings });
+        }
       } catch (e) {
         console.error('Failed writing to IndexedDB:', e);
         resolve(false);
@@ -108,10 +145,19 @@ export class IndexedDBStorage {
 
     return new Promise((resolve) => {
       try {
-        const tx = db.transaction(['parties', 'products', 'transactions', 'metadata'], 'readonly');
+        const storeNames = ['parties', 'products', 'transactions', 'metadata'];
+        const hasExpenses = db.objectStoreNames.contains('expenses');
+        const hasStockMovements = db.objectStoreNames.contains('stockMovements');
+        if (hasExpenses) storeNames.push('expenses');
+        if (hasStockMovements) storeNames.push('stockMovements');
+
+        const tx = db.transaction(storeNames, 'readonly');
         let parties: Party[] = [];
         let products: Product[] = [];
         let transactions: Transaction[] = [];
+        let expenses: Expense[] = [];
+        let stockMovements: StockMovement[] = [];
+        let dailyClosings: DailyClosingSession[] = [];
         let profile: BusinessProfile | null = null;
 
         const partyReq = tx.objectStore('parties').getAll();
@@ -129,6 +175,20 @@ export class IndexedDBStorage {
           transactions = txReq.result || [];
         };
 
+        if (hasExpenses) {
+          const expReq = tx.objectStore('expenses').getAll();
+          expReq.onsuccess = () => {
+            expenses = expReq.result || [];
+          };
+        }
+
+        if (hasStockMovements) {
+          const smReq = tx.objectStore('stockMovements').getAll();
+          smReq.onsuccess = () => {
+            stockMovements = smReq.result || [];
+          };
+        }
+
         const metaReq = tx.objectStore('metadata').get('profile');
         metaReq.onsuccess = () => {
           if (metaReq.result) {
@@ -136,8 +196,21 @@ export class IndexedDBStorage {
           }
         };
 
+        const closingReq = tx.objectStore('metadata').get('dailyClosings');
+        closingReq.onsuccess = () => {
+          if (closingReq.result && Array.isArray(closingReq.result.value)) {
+            dailyClosings = closingReq.result.value;
+          }
+        };
+
         tx.oncomplete = () => {
-          if (parties.length === 0 && products.length === 0 && transactions.length === 0 && !profile) {
+          if (
+            parties.length === 0 &&
+            products.length === 0 &&
+            transactions.length === 0 &&
+            expenses.length === 0 &&
+            !profile
+          ) {
             // DB is empty, signal to migrate or use defaults
             resolve(null);
           } else {
@@ -145,6 +218,9 @@ export class IndexedDBStorage {
               parties,
               products,
               transactions,
+              expenses,
+              stockMovements,
+              dailyClosings,
               profile: profile as unknown as BusinessProfile,
             });
           }

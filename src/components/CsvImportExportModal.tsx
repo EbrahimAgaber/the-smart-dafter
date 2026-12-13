@@ -9,7 +9,8 @@ import {
   AlertCircle,
   FileText,
   Users,
-  Package
+  Package,
+  Wallet
 } from 'lucide-react';
 import { Language, BusinessProfile } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -61,6 +62,12 @@ export const CsvImportExportModal: React.FC<CsvImportExportModalProps> = ({
     const csv = store.exportProductsCSV();
     triggerDownload(csv, `Dafter_Products_${new Date().toISOString().split('T')[0]}.csv`);
     setFeedback({ text: isRtl ? 'تم تصدير ملف الأصناف بنجاح' : 'Products exported successfully', type: 'success' });
+  };
+
+  const handleExportExpenses = () => {
+    const csv = store.exportExpensesCSV();
+    triggerDownload(csv, `Dafter_Expenses_${new Date().toISOString().split('T')[0]}.csv`);
+    setFeedback({ text: isRtl ? 'تم تصدير ملف المصاريف بنجاح' : 'Expenses exported successfully', type: 'success' });
   };
 
   const handleDownloadCustomerTemplate = () => {
@@ -241,6 +248,30 @@ export const CsvImportExportModal: React.FC<CsvImportExportModalProps> = ({
                 <button
                   type="button"
                   onClick={handleExportProducts}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-all shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{isRtl ? 'تصدير' : 'Export'}</span>
+                </button>
+              </div>
+
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-10 h-10 rounded-xl bg-white border border-slate-200 text-rose-700 flex items-center justify-center">
+                    <Wallet className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900">
+                      {isRtl ? 'تصدير المصاريف التشغيلية (CSV)' : 'Export Operating Expenses (CSV)'}
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      {isRtl ? 'تصدير سجل المصاريف والتصنيفات وطرق الدفع' : 'Export all operating expenses, categories, and payment methods'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleExportExpenses}
                   className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white rounded-xl font-bold text-xs flex items-center gap-1.5 shadow-2xs transition-all shrink-0"
                 >
                   <Download className="w-3.5 h-3.5" />

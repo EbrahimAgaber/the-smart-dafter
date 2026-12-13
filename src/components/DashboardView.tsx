@@ -15,6 +15,7 @@ import {
   Search,
   X,
   Edit2,
+  AlertTriangle,
 } from 'lucide-react';
 import { BusinessProfile, Language, Party, Transaction } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -32,6 +33,12 @@ interface DashboardViewProps {
     totalSalesToday?: number;
     receiptsToday?: number;
     cashPurchasesToday?: number;
+    expensesToday?: number;
+    netProfitToday?: number;
+    expensesThisMonth?: number;
+    netProfitThisMonth?: number;
+    lowStockCount?: number;
+    outOfStockCount?: number;
   };
   parties: Party[];
   recentTransactions: Transaction[];
@@ -43,6 +50,9 @@ interface DashboardViewProps {
   onOpenNewSupply: () => void;
   onOpenPayDistributor: () => void;
   onOpenDailyClosing?: () => void;
+  onOpenPnl?: () => void;
+  onOpenExpenses?: () => void;
+  onOpenLowStockAlerts?: () => void;
   onSelectTransaction: (tx: Transaction) => void;
   onNavigateParties: (region?: string) => void;
   onEditTransaction?: (tx: Transaction) => void;
@@ -60,6 +70,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onOpenNewSupply,
   onOpenPayDistributor,
   onOpenDailyClosing,
+  onOpenPnl,
+  onOpenExpenses,
+  onOpenLowStockAlerts,
   onSelectTransaction,
   onNavigateParties,
   onEditTransaction,
@@ -305,6 +318,101 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             {isRtl ? 'صافي المستحقات - الالتزامات' : 'Receivables minus payables'}
           </div>
         </div>
+      </section>
+
+      {/* ERP Profit, Expenses & Low-Stock Pulse */}
+      <section className="space-y-3">
+        {(metrics.lowStockCount ?? 0) > 0 && onOpenLowStockAlerts && (
+          <button
+            type="button"
+            id="btn-dashboard-low-stock-banner"
+            onClick={onOpenLowStockAlerts}
+            className="w-full text-start p-3.5 sm:p-4 rounded-2xl bg-amber-50 hover:bg-amber-100/70 border border-amber-200 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-white border border-amber-200 text-amber-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs sm:text-sm font-bold text-amber-950 truncate">
+                  {isRtl
+                    ? `تنبيه مخزون: ${metrics.lowStockCount} صنف وصل للحد الأدنى`
+                    : `Stock Alert: ${metrics.lowStockCount} item(s) low or out of stock`}
+                </div>
+                <div className="text-[11px] text-amber-800">
+                  {isRtl
+                    ? 'اضغط لعرض النواقص وإنشاء فاتورة توريد سريعة'
+                    : 'Tap to review shortages and restock from supplier'}
+                </div>
+              </div>
+            </div>
+            {isRtl ? (
+              <ChevronLeft className="w-4 h-4 text-amber-700 shrink-0" />
+            ) : (
+              <ChevronRight className="w-4 h-4 text-amber-700 shrink-0" />
+            )}
+          </button>
+        )}
+
+        {(onOpenPnl || onOpenExpenses) && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {onOpenPnl && (
+              <button
+                type="button"
+                id="btn-dashboard-pnl-card"
+                onClick={onOpenPnl}
+                className="text-start bg-white hover:border-slate-300 p-4 rounded-2xl border border-slate-200/80 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="text-xs font-semibold text-slate-500">
+                    {isRtl ? 'صافي ربح الشهر (الأرباح والخسائر)' : 'Month Net Profit (P&L)'}
+                  </div>
+                  <div
+                    className={`text-lg font-bold font-mono tabular-nums ${
+                      (metrics.netProfitThisMonth ?? 0) >= 0 ? 'text-emerald-700' : 'text-rose-700'
+                    }`}
+                  >
+                    {formatCurrency(metrics.netProfitThisMonth ?? 0, currency, lang)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                    {isRtl
+                      ? `ربح اليوم: ${formatCurrency(metrics.netProfitToday ?? 0, currency, lang)}`
+                      : `Today Net: ${formatCurrency(metrics.netProfitToday ?? 0, currency, lang)}`}
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+                  <TrendingUp className="w-5 h-5" />
+                </div>
+              </button>
+            )}
+
+            {onOpenExpenses && (
+              <button
+                type="button"
+                id="btn-dashboard-expenses-card"
+                onClick={onOpenExpenses}
+                className="text-start bg-white hover:border-slate-300 p-4 rounded-2xl border border-slate-200/80 transition-colors flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="text-xs font-semibold text-slate-500">
+                    {isRtl ? 'مصاريف الشهر التشغيلية' : 'Month Operating Expenses'}
+                  </div>
+                  <div className="text-lg font-bold font-mono tabular-nums text-rose-700">
+                    {formatCurrency(metrics.expensesThisMonth ?? 0, currency, lang)}
+                  </div>
+                  <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                    {isRtl
+                      ? `مصاريف اليوم: ${formatCurrency(metrics.expensesToday ?? 0, currency, lang)}`
+                      : `Today: ${formatCurrency(metrics.expensesToday ?? 0, currency, lang)}`}
+                  </div>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-700 flex items-center justify-center shrink-0">
+                  <Wallet className="w-5 h-5" />
+                </div>
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Quick Actions Strip (Dynamic Cash + Credit + Supplies + Cash Closing) */}

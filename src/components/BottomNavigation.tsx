@@ -1,5 +1,5 @@
 import React from 'react';
-import { LayoutDashboard, ShoppingCart, Users, Package, Settings } from 'lucide-react';
+import { LayoutDashboard, ShoppingCart, Users, Package, LayoutGrid } from 'lucide-react';
 import { ActiveTab, Language } from '../types';
 import { getTranslation } from '../i18n/translations';
 
@@ -8,6 +8,7 @@ interface BottomNavigationProps {
   onSelectTab: (tab: ActiveTab) => void;
   lang: Language;
   receivablesCount?: number;
+  lowStockCount?: number;
 }
 
 export const BottomNavigation: React.FC<BottomNavigationProps> = ({
@@ -15,10 +16,25 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
   onSelectTab,
   lang,
   receivablesCount = 0,
+  lowStockCount = 0,
 }) => {
   const t = getTranslation(lang);
+  const isRtl = lang === 'ar';
 
-  const navItems: { id: ActiveTab; label: string; icon: React.ReactNode; badge?: number }[] = [
+  const isErpSubTab =
+    activeTab === 'erp' ||
+    activeTab === 'expenses' ||
+    activeTab === 'pnl' ||
+    activeTab === 'settings';
+
+  const navItems: {
+    id: ActiveTab;
+    label: string;
+    icon: React.ReactNode;
+    badge?: number;
+    badgeColor?: string;
+    activeMatch?: boolean;
+  }[] = [
     {
       id: 'dashboard',
       label: t.navDashboard,
@@ -30,20 +46,24 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
       icon: <ShoppingCart className="w-5 h-5" />,
     },
     {
+      id: 'products',
+      label: isRtl ? 'المخزون' : 'Stock',
+      icon: <Package className="w-5 h-5" />,
+      badge: lowStockCount > 0 ? lowStockCount : undefined,
+      badgeColor: 'bg-amber-600',
+    },
+    {
       id: 'parties',
       label: t.navParties,
       icon: <Users className="w-5 h-5" />,
       badge: receivablesCount > 0 ? receivablesCount : undefined,
+      badgeColor: 'bg-rose-600',
     },
     {
-      id: 'products',
-      label: t.navProducts,
-      icon: <Package className="w-5 h-5" />,
-    },
-    {
-      id: 'settings',
-      label: t.navSettings,
-      icon: <Settings className="w-5 h-5" />,
+      id: 'erp',
+      label: isRtl ? 'الإدارة' : 'ERP Hub',
+      icon: <LayoutGrid className="w-5 h-5" />,
+      activeMatch: isErpSubTab,
     },
   ];
 
@@ -54,7 +74,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
       className="no-print w-full bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-1.5 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom,0px))] grid grid-cols-5 items-center select-none"
     >
       {navItems.map((item) => {
-        const isActive = activeTab === item.id;
+        const isActive = item.activeMatch !== undefined ? item.activeMatch : activeTab === item.id;
         return (
           <button
             key={item.id}
@@ -72,7 +92,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({
               {item.badge !== undefined && (
                 <span
                   id={`nav-badge-${item.id}`}
-                  className="absolute -top-1 -end-2 bg-rose-600 text-white text-[10px] font-mono tabular-nums font-bold px-1.5 min-w-[16px] h-4 leading-4 rounded-full text-center"
+                  className={`absolute -top-1 -end-2 ${item.badgeColor || 'bg-rose-600'} text-white text-[10px] font-mono tabular-nums font-bold px-1.5 min-w-[16px] h-4 leading-4 rounded-full text-center`}
                 >
                   {item.badge}
                 </span>

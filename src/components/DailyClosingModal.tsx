@@ -13,7 +13,7 @@ import {
   FileText,
   BadgeCheck
 } from 'lucide-react';
-import { BusinessProfile, Language, Transaction, DailyClosingSession } from '../types';
+import { BusinessProfile, Expense, Language, Transaction, DailyClosingSession } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency, formatDate } from '../utils/formatters';
 
@@ -21,6 +21,7 @@ interface DailyClosingModalProps {
   profile: BusinessProfile;
   lang: Language;
   transactions: Transaction[];
+  expenses?: Expense[];
   closingSessions: DailyClosingSession[];
   onSaveSession: (session: DailyClosingSession) => void;
   onClose: () => void;
@@ -30,6 +31,7 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
   profile,
   lang,
   transactions,
+  expenses = [],
   closingSessions,
   onSaveSession,
   onClose,
@@ -101,8 +103,21 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
       .reduce((sum, tx) => sum + tx.paidAmount, 0);
   }, [todaysTx]);
 
+  const cashExpenses = useMemo(() => {
+    return expenses
+      .filter(
+        (exp) =>
+          !exp.isDeleted &&
+          exp.paymentMethod === 'CASH' &&
+          exp.date.startsWith(todayStr) &&
+          exp.amount > 0
+      )
+      .reduce((sum, exp) => sum + exp.amount, 0);
+  }, [expenses, todayStr]);
+
   const openingCash = parseFloat(openingCashInput) || 0;
-  const expectedCash = Math.round((openingCash + cashSales + cashReceipts - cashPaidOut) * 100) / 100;
+  const expectedCash =
+    Math.round((openingCash + cashSales + cashReceipts - cashPaidOut - cashExpenses) * 100) / 100;
   const actualCashCounted = actualCashInput.trim() !== '' ? parseFloat(actualCashInput) || 0 : expectedCash;
   const discrepancy = Math.round((actualCashCounted - expectedCash) * 100) / 100;
 
@@ -118,6 +133,7 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
       cashSales,
       cashReceipts,
       cashPaidOut,
+      cashExpenses,
       expectedCash,
       actualCashCounted,
       discrepancy,
@@ -271,6 +287,19 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
                   </div>
                   <span className="font-mono font-bold text-rose-600">
                     -{formatCurrency(cashPaidOut, currency, lang)}
+                  </span>
+                </div>
+
+                {/* 4b. Cash Operating Expenses Today */}
+                <div className="p-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <TrendingDown className="w-4 h-4 text-rose-500" />
+                    <span className="font-semibold text-slate-700">
+                      {isRtl ? 'مصاريف تشغيلية نقدية اليوم' : 'Cash Operating Expenses Today'}
+                    </span>
+                  </div>
+                  <span className="font-mono font-bold text-rose-600">
+                    -{formatCurrency(cashExpenses, currency, lang)}
                   </span>
                 </div>
 
@@ -463,6 +492,12 @@ export const DailyClosingModal: React.FC<DailyClosingModalProps> = ({
               <span>{t.cashPaidOut}:</span>
               <span className="font-bold">-{formatCurrency(cashPaidOut, currency, lang)}</span>
             </div>
+            {cashExpenses > 0 && (
+              <div className="flex justify-between">
+                <span>{isRtl ? 'مصاريف نقدية' : 'Cash Expenses'}:</span>
+                <span className="font-bold">-{formatCurrency(cashExpenses, currency, lang)}</span>
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5 border-b pb-3 font-bold text-sm">

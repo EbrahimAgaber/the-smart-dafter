@@ -10,6 +10,9 @@ import {
   Plus,
   ArrowRight,
   ArrowLeft,
+  Wallet,
+  TrendingUp,
+  LayoutGrid,
 } from 'lucide-react';
 import { ActiveTab, Language } from '../types';
 import { getTranslation } from '../i18n/translations';
@@ -23,6 +26,7 @@ interface MobileFrameProps {
   activeTab?: ActiveTab;
   onSelectTab?: (tab: ActiveTab) => void;
   receivablesCount?: number;
+  lowStockCount?: number;
   businessName?: string;
   businessLogo?: string;
   onQuickNewSale?: () => void;
@@ -40,6 +44,7 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
   activeTab = 'dashboard',
   onSelectTab,
   receivablesCount = 0,
+  lowStockCount = 0,
   businessName,
   businessLogo,
   onQuickNewSale,
@@ -52,32 +57,65 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
   const t = getTranslation(lang);
   const isRtl = lang === 'ar';
 
-  const navItems: { id: ActiveTab; label: string; icon: React.ReactNode; count?: number }[] = [
+  const navItems: {
+    id: ActiveTab;
+    label: string;
+    icon: React.ReactNode;
+    count?: number;
+    countColor?: string;
+    group: 'ops' | 'finance' | 'system';
+  }[] = [
     {
       id: 'dashboard',
       label: t.navDashboard,
       icon: <LayoutDashboard className="w-[18px] h-[18px]" />,
+      group: 'ops',
     },
     {
       id: 'pos',
       label: t.navPos,
       icon: <ShoppingCart className="w-[18px] h-[18px]" />,
+      group: 'ops',
+    },
+    {
+      id: 'products',
+      label: isRtl ? 'المخزون والأصناف' : 'Inventory',
+      icon: <Package className="w-[18px] h-[18px]" />,
+      count: lowStockCount > 0 ? lowStockCount : undefined,
+      countColor: 'text-amber-700',
+      group: 'ops',
     },
     {
       id: 'parties',
       label: t.navParties,
       icon: <Users className="w-[18px] h-[18px]" />,
       count: receivablesCount > 0 ? receivablesCount : undefined,
+      countColor: 'text-rose-600',
+      group: 'ops',
     },
     {
-      id: 'products',
-      label: t.navProducts,
-      icon: <Package className="w-[18px] h-[18px]" />,
+      id: 'expenses',
+      label: isRtl ? 'المصاريف التشغيلية' : 'Expenses',
+      icon: <Wallet className="w-[18px] h-[18px]" />,
+      group: 'finance',
+    },
+    {
+      id: 'pnl',
+      label: isRtl ? 'الأرباح والخسائر' : 'Profit & Loss',
+      icon: <TrendingUp className="w-[18px] h-[18px]" />,
+      group: 'finance',
+    },
+    {
+      id: 'erp',
+      label: isRtl ? 'مركز الإدارة (ERP)' : 'ERP Hub',
+      icon: <LayoutGrid className="w-[18px] h-[18px]" />,
+      group: 'system',
     },
     {
       id: 'settings',
       label: t.navSettings,
       icon: <Settings className="w-[18px] h-[18px]" />,
+      group: 'system',
     },
   ];
 
@@ -136,35 +174,52 @@ export const MobileFrame: React.FC<MobileFrameProps> = ({
           )}
 
           {/* Navigation Links */}
-          <nav className="flex-1 px-3 py-3 space-y-1 overflow-y-auto" aria-label="Main Navigation">
-            {navItems.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  id={`sidebar-tab-${item.id}`}
-                  onClick={() => onSelectTab(item.id)}
-                  className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer ${
-                    isActive
-                      ? 'bg-cyan-50/90 text-cyan-800'
-                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
-                  }`}
-                >
-                  <span className="flex items-center gap-3 min-w-0">
-                    <span className={isActive ? 'text-cyan-700' : 'text-slate-400'}>
-                      {item.icon}
-                    </span>
-                    <span className="truncate whitespace-nowrap">{item.label}</span>
-                  </span>
-                  {item.count !== undefined && (
-                    <span className="text-xs font-mono tabular-nums font-bold text-rose-600">
-                      {item.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto" aria-label="Main Navigation">
+            {(
+              [
+                { key: 'ops', titleAr: 'العمليات اليومية', titleEn: 'Operations' },
+                { key: 'finance', titleAr: 'المالية والأرباح', titleEn: 'Finance' },
+                { key: 'system', titleAr: 'النظام والإدارة', titleEn: 'System' },
+              ] as const
+            ).map((section) => (
+              <div key={section.key} className="space-y-1">
+                <div className="px-3 pb-1 text-[11px] font-semibold text-slate-400">
+                  {isRtl ? section.titleAr : section.titleEn}
+                </div>
+                {navItems
+                  .filter((item) => item.group === section.key)
+                  .map((item) => {
+                    const isActive = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        id={`sidebar-tab-${item.id}`}
+                        onClick={() => onSelectTab(item.id)}
+                        className={`w-full min-h-[42px] px-3.5 py-2 rounded-xl text-sm font-semibold transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                          isActive
+                            ? 'bg-cyan-50/90 text-cyan-800'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                        }`}
+                      >
+                        <span className="flex items-center gap-3 min-w-0">
+                          <span className={isActive ? 'text-cyan-700' : 'text-slate-400'}>
+                            {item.icon}
+                          </span>
+                          <span className="truncate whitespace-nowrap">{item.label}</span>
+                        </span>
+                        {item.count !== undefined && (
+                          <span
+                            className={`text-xs font-mono tabular-nums font-bold ${item.countColor || 'text-rose-600'}`}
+                          >
+                            {item.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            ))}
           </nav>
 
           {/* Bottom Utility Controls */}

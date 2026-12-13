@@ -29,6 +29,7 @@ import {
 } from '../types';
 import { getTranslation } from '../i18n/translations';
 import { formatCurrency } from '../utils/formatters';
+import { getProductStockStatus, isProductLowOrOut } from '../utils/erpAnalytics';
 
 interface PosViewProps {
   products: Product[];
@@ -339,12 +340,13 @@ export const PosView: React.FC<PosViewProps> = ({
     return products.filter((p) => {
       const qty = Number(p.stockQuantity) || 0;
       if (stockFilter === 'in-stock' && qty <= 0) return false;
-      if (stockFilter === 'low-stock' && qty > 5) return false;
+      if (stockFilter === 'low-stock' && !isProductLowOrOut(p)) return false;
       if (!q) return true;
       return (
         p.name.toLowerCase().includes(q) ||
         (p.barcode && p.barcode.toLowerCase().includes(q)) ||
-        (p.unit && p.unit.toLowerCase().includes(q))
+        (p.unit && p.unit.toLowerCase().includes(q)) ||
+        (p.category && p.category.toLowerCase().includes(q))
       );
     });
   }, [products, search, stockFilter]);
@@ -1099,10 +1101,11 @@ export const PosView: React.FC<PosViewProps> = ({
               {filteredProducts.map((product) => {
                 const qty = Number(product.stockQuantity) || 0;
                 const inCartQty = cartCountMap.get(product.id) || 0;
+                const stockStatus = getProductStockStatus(product);
                 const stockTone =
-                  qty <= 0
+                  stockStatus === 'OUT'
                     ? 'text-rose-600'
-                    : qty <= 5
+                    : stockStatus === 'LOW'
                     ? 'text-amber-700'
                     : 'text-slate-500';
 

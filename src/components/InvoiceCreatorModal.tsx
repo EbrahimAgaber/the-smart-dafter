@@ -37,6 +37,7 @@ interface InvoiceCreatorModalProps {
   profile: BusinessProfile;
   lang: Language;
   initialPartyId?: string;
+  initialItems?: LineItem[];
   existingTransaction?: Transaction;
   onClose: () => void;
   onSubmit: (txData: {
@@ -76,6 +77,7 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
   profile,
   lang,
   initialPartyId,
+  initialItems,
   existingTransaction,
   onClose,
   onSubmit,
@@ -199,10 +201,13 @@ export const InvoiceCreatorModal: React.FC<InvoiceCreatorModalProps> = ({
   // Autocomplete state for inline item name editing
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number | null>(null);
 
-  // Line items state (initialized from existing invoice if editing)
+  // Line items state (initialized from existing invoice if editing, or pre-filled restock items)
   const [items, setItems] = useState<LineItem[]>(() => {
     if (existingTransaction && existingTransaction.items) {
       return [...existingTransaction.items];
+    }
+    if (initialItems && initialItems.length > 0) {
+      return [...initialItems];
     }
     return [];
   });

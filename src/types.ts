@@ -20,11 +20,62 @@ export interface Product {
   id: string;
   name: string;
   unit: string;
+  category?: string; // فئة الصنف (Category for retail/wholesale grouping)
   defaultSalePrice: number;
   defaultCostPrice: number;
   barcode: string;
   stockQuantity?: number; // الكمية المتوفرة في المخزون (Available stock quantity)
+  minStockLevel?: number; // حد إعادة الطلب للتنبيه بانخفاض المخزون (Low-stock reorder threshold; 0 disables alert)
   isDeleted?: boolean;
+}
+
+export type ExpenseCategory =
+  | 'RENT'
+  | 'UTILITIES'
+  | 'SALARIES'
+  | 'TRANSPORT'
+  | 'SUPPLIES'
+  | 'MAINTENANCE'
+  | 'MARKETING'
+  | 'TAXES_FEES'
+  | 'OTHER';
+
+export interface Expense {
+  id: string;
+  date: string; // ISO string
+  category: ExpenseCategory;
+  title: string;
+  amount: number;
+  paymentMethod: PaymentMethod;
+  vendorName?: string;
+  notes?: string;
+  createdAt: string;
+  isDeleted?: boolean;
+}
+
+export type StockMovementType =
+  | 'SALE'
+  | 'PURCHASE'
+  | 'RETURN'
+  | 'VOID_REVERSAL'
+  | 'INVOICE_EDIT'
+  | 'ADJUSTMENT_IN'
+  | 'ADJUSTMENT_OUT'
+  | 'STOCKTAKE'
+  | 'INITIAL';
+
+export interface StockMovement {
+  id: string;
+  productId: string;
+  productName: string;
+  date: string; // ISO string
+  type: StockMovementType;
+  quantityDelta: number; // + for stock in, - for stock out
+  previousStock: number;
+  newStock: number;
+  referenceId?: string;
+  referenceNumber?: string;
+  reason: string;
 }
 
 export type ProductReportColumnKey =
@@ -57,6 +108,7 @@ export interface LineItem {
   name: string;
   quantity: number;
   unitPrice: number;
+  unitCost?: number; // Cost snapshot per unit at transaction time for accurate COGS & P&L
   subtotal: number;
 }
 
@@ -98,7 +150,8 @@ export interface DailyClosingSession {
   openingCash: number; // الرصيد الافتتاحي للصندوق
   cashSales: number; // مبيعات نقدية
   cashReceipts: number; // مقبوضات نقدية
-  cashPaidOut: number; // مدفوعات نقدية
+  cashPaidOut: number; // مدفوعات نقدية للموردين
+  cashExpenses?: number; // مصاريف تشغيلية نقدية
   expectedCash: number; // النقد المتوقع في الدرج
   actualCashCounted: number; // النقد الفعلي بعد الجرد
   discrepancy: number; // الفارق (فائض/عجز)
@@ -140,7 +193,15 @@ export interface LedgerEntry {
   runningBalance: number; // رصيد متحرك
 }
 
-export type ActiveTab = 'dashboard' | 'pos' | 'parties' | 'products' | 'settings';
+export type ActiveTab =
+  | 'dashboard'
+  | 'pos'
+  | 'products'
+  | 'parties'
+  | 'erp'
+  | 'expenses'
+  | 'pnl'
+  | 'settings';
 export type Language = 'ar' | 'en';
 
 export interface CloudSyncConfig {

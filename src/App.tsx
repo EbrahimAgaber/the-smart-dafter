@@ -4,12 +4,14 @@ import {
   ActiveTab,
   BusinessProfile,
   DailyClosingSession,
+  Expense,
   Language,
   LineItem,
   Party,
   PaymentMethod,
   Product,
   SettlementMode,
+  StockMovement,
   Transaction,
   TransactionType,
 } from './types';
@@ -22,10 +24,14 @@ import { PartyDirectoryView } from './components/PartyDirectoryView';
 import { PartyLedgerView } from './components/PartyLedgerView';
 import { ProductsCatalogModal } from './components/ProductsCatalogModal';
 import { SettingsView } from './components/SettingsView';
+import { ErpHubView } from './components/ErpHubView';
+import { ExpensesView } from './components/ExpensesView';
+import { ProfitAndLossView } from './components/ProfitAndLossView';
 import { InvoiceCreatorModal } from './components/InvoiceCreatorModal';
 import { PaymentReceiptModal } from './components/PaymentReceiptModal';
 import { PWAInstallBanner } from './components/PWAInstallBanner';
 import { sanitizePhoneNumber, buildWhatsAppMessage, openExternalUrl } from './utils/formatters';
+import { getEffectiveMinStock } from './utils/erpAnalytics';
 
 // Lazy-loaded modals to shrink initial bundle and isolate heavy PDF / QR dependencies
 const InvoicePdfModal = lazy(() =>
@@ -49,6 +55,9 @@ const AdminKeyGeneratorModal = lazy(() =>
 const DailyClosingModal = lazy(() =>
   import('./components/DailyClosingModal').then((m) => ({ default: m.DailyClosingModal }))
 );
+const CsvImportExportModal = lazy(() =>
+  import('./components/CsvImportExportModal').then((m) => ({ default: m.CsvImportExportModal }))
+);
 import { ActivationGateView } from './components/ActivationGateView';
 import { checkCanCreateInvoice, getLicenseStatus, LicenseStatus } from './utils/licenseManager';
 
@@ -64,7 +73,8 @@ type ModalType =
   | 'store-setup'
   | 'security-guard'
   | 'admin-keygen'
-  | 'daily-closing';
+  | 'daily-closing'
+  | 'csv-portability';
 
 const ModalLoadingSpinner: React.FC<{ lang: Language }> = ({ lang }) => (
   <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
@@ -89,6 +99,10 @@ export default function App() {
   const [allParties, setAllParties] = useState<Party[]>(() => store.getParties(true));
   const [products, setProducts] = useState<Product[]>(() => store.getProducts());
   const [transactions, setTransactions] = useState<Transaction[]>(() => store.getTransactions());
+  const [expenses, setExpenses] = useState<Expense[]>(() => store.getExpenses());
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>(() =>
+    store.getStockMovements()
+  );
   const [closingSessions, setClosingSessions] = useState<DailyClosingSession[]>(() =>
     store.getDailyClosingSessions()
   );
@@ -98,6 +112,8 @@ export default function App() {
   // Navigation states
   const [selectedPartyForLedger, setSelectedPartyForLedger] = useState<Party | null>(null);
   const [selectedRegionFilter, setSelectedRegionFilter] = useState<string>('all');
+  const [productsSubView, setProductsSubView] = useState<'catalog' | 'alerts' | 'movements'>('catalog');
+  const [prefillSupplyItems, setPrefillSupplyItems] = useState<LineItem[] | undefined>(undefined);
 
   // Memoized party transactions to prevent redundant canvas pre-renders
   const selectedPartyTransactions = useMemo(() => {
@@ -218,6 +234,8 @@ export default function App() {
     setAllParties(store.getParties(true));
     setProducts(store.getProducts());
     setTransactions(store.getTransactions());
+    setExpenses(store.getExpenses());
+    setStockMovements(store.getStockMovements());
     setClosingSessions(store.getDailyClosingSessions());
     setProfile(store.getProfile());
     setMetrics(store.getDashboardMetrics());
@@ -429,12 +447,17 @@ export default function App() {
     setActiveModal('invoice-sale');
   };
 
-  const handleOpenSupplyModal = (party?: Party | null, mode: SettlementMode = 'CASH') => {
+  const handleOpenSupplyModal = (
+    party?: Party | null,
+    mode: SettlementMode = 'CASH',
+    initialItems?: LineItem[]
+  ) => {
     if (!checkCanCreateInvoice()) {
       setActiveModal('security-guard');
       return;
     }
     setEditingTransaction(null);
+    setPrefillSupplyItems(initialItems);
     setInitialSettlementMode(mode);
     setModalParty(party || null);
     setActiveModal('invoice-supply');
@@ -530,6 +553,61 @@ export default function App() {
     refreshStoreData();
   };
 
+  const handleAdjustProductStock = (
+    productId: string,
+    mode: 'IN' | 'OUT' | 'SET',
+    quantity: number,
+    reason: string
+  ) => {
+    store.adjustProductStock(productId, mode, quantity, reason);
+    refreshStoreData();
+  };
+
+  const handleRestockFromSupplier = (itemsToRestock: Product[]) => {
+    const prefilled: LineItem[] = itemsToRestock.map((p) => {
+      const minLvl = getEffectiveMinStock(p);
+      const current = Number(p.stockQuantity) || 0;
+      const suggestedQty = Math.max(1, Math.ceil(Math.max(minLvl * 2 - current, minLvl, 5)));
+      const unitPrice = p.defaultCostPrice > 0 ? p.defaultCostPrice : p.defaultSalePrice;
+      return {
+        productId: p.id,
+        name: p.name,
+        quantity: suggestedQty,
+        unitPrice,
+        unitCost: p.defaultCostPrice,
+        subtotal: Math.round(suggestedQty * unitPrice * 100) / 100,
+      };
+    });
+    handleOpenSupplyModal(null, 'CASH', prefilled);
+  };
+
+  // Expense CRUD handlers
+  const handleAddExpense = (data: Omit<Expense, 'id' | 'createdAt'>) => {
+    store.addExpense(data);
+    refreshStoreData();
+  };
+
+  const handleUpdateExpense = (id: string, updates: Partial<Omit<Expense, 'id' | 'createdAt'>>) => {
+    store.updateExpense(id, updates);
+    refreshStoreData();
+  };
+
+  const handleDeleteExpense = (id: string) => {
+    store.deleteExpense(id);
+    refreshStoreData();
+  };
+
+  const handleExportExpensesCsv = () => {
+    const csv = store.exportExpensesCSV();
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `daftar_expenses_${new Date().toISOString().split('T')[0]}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   // Profile Update
   const handleUpdateProfile = (updates: Partial<BusinessProfile>) => {
     store.updateProfile(updates);
@@ -580,14 +658,23 @@ export default function App() {
     return parties.filter((p) => p.type === 'CUSTOMER' && p.currentBalance > 0).length;
   }, [parties]);
 
+  const lowStockCount = metrics.lowStockCount ?? 0;
+
+  const isErpChildRoute =
+    activeTab === 'expenses' || activeTab === 'pnl' || activeTab === 'settings';
+
   return (
     <MobileFrame
       lang={lang}
       onToggleLang={handleToggleLang}
       onOpenPhonePairing={() => setActiveModal('phone-pairing')}
       activeTab={activeTab}
-      onSelectTab={handleSelectTab}
+      onSelectTab={(tab) => {
+        if (tab === 'products') setProductsSubView('catalog');
+        handleSelectTab(tab);
+      }}
       receivablesCount={activeDebtorsCount}
+      lowStockCount={lowStockCount}
       businessName={profile.name}
       businessLogo={profile.logoBase64}
       onQuickNewSale={licenseStatus.isActive ? () => handleOpenSaleModal(null) : undefined}
@@ -597,16 +684,30 @@ export default function App() {
           ? lang === 'ar'
             ? 'الحسابات'
             : 'Directory'
+          : isErpChildRoute
+          ? lang === 'ar'
+            ? 'مركز الإدارة'
+            : 'ERP Hub'
           : undefined
       }
-      onBack={selectedPartyForLedger ? () => setSelectedPartyForLedger(null) : undefined}
+      onBack={
+        selectedPartyForLedger
+          ? () => setSelectedPartyForLedger(null)
+          : isErpChildRoute
+          ? () => handleSelectTab('erp')
+          : undefined
+      }
       bottomBar={
         !licenseStatus.isActive ? undefined : (
           <BottomNavigation
             activeTab={activeTab}
-            onSelectTab={handleSelectTab}
+            onSelectTab={(tab) => {
+              if (tab === 'products') setProductsSubView('catalog');
+              handleSelectTab(tab);
+            }}
             lang={lang}
             receivablesCount={activeDebtorsCount}
+            lowStockCount={lowStockCount}
           />
         )
       }
@@ -692,6 +793,12 @@ export default function App() {
           onOpenNewSupply={() => handleOpenSupplyModal(null, 'CASH')}
           onOpenPayDistributor={() => handleOpenVoucherModal(null)}
           onOpenDailyClosing={() => setActiveModal('daily-closing')}
+          onOpenPnl={() => handleSelectTab('pnl')}
+          onOpenExpenses={() => handleSelectTab('expenses')}
+          onOpenLowStockAlerts={() => {
+            setProductsSubView('alerts');
+            handleSelectTab('products');
+          }}
           onSelectTransaction={(tx) => {
             const p = store.getPartyById(tx.partyId);
             if (p) {
@@ -747,11 +854,57 @@ export default function App() {
       ) : activeTab === 'products' ? (
         <ProductsCatalogModal
           products={products}
+          stockMovements={stockMovements}
+          initialSubView={productsSubView}
           profile={profile}
           lang={lang}
           onAddProduct={handleAddProduct}
           onUpdateProduct={handleUpdateProduct}
           onDeleteProduct={handleDeleteProduct}
+          onAdjustStockWithReason={handleAdjustProductStock}
+          onRestockFromSupplier={handleRestockFromSupplier}
+        />
+      ) : activeTab === 'erp' ? (
+        <ErpHubView
+          profile={profile}
+          lang={lang}
+          metrics={metrics}
+          stockMovementsCount={stockMovements.length}
+          onOpenExpenses={() => handleSelectTab('expenses')}
+          onOpenPnl={() => handleSelectTab('pnl')}
+          onOpenDailyClosing={() => setActiveModal('daily-closing')}
+          onOpenLowStockAlerts={() => {
+            setProductsSubView('alerts');
+            handleSelectTab('products');
+          }}
+          onOpenStockMovements={() => {
+            setProductsSubView('movements');
+            handleSelectTab('products');
+          }}
+          onOpenNewSupply={() => handleOpenSupplyModal(null, 'CASH')}
+          onOpenCsvModal={() => setActiveModal('csv-portability')}
+          onExportBackup={handleExportBackup}
+          onOpenSettings={() => handleSelectTab('settings')}
+        />
+      ) : activeTab === 'expenses' ? (
+        <ExpensesView
+          expenses={expenses}
+          profile={profile}
+          lang={lang}
+          onAddExpense={handleAddExpense}
+          onUpdateExpense={handleUpdateExpense}
+          onDeleteExpense={handleDeleteExpense}
+          onExportExpensesCsv={handleExportExpensesCsv}
+          onOpenPnl={() => handleSelectTab('pnl')}
+        />
+      ) : activeTab === 'pnl' ? (
+        <ProfitAndLossView
+          transactions={transactions}
+          expenses={expenses}
+          products={products}
+          profile={profile}
+          lang={lang}
+          onOpenExpenses={() => handleSelectTab('expenses')}
         />
       ) : (
         <SettingsView
@@ -805,10 +958,12 @@ export default function App() {
             profile={profile}
             lang={lang}
             initialPartyId={modalParty?.id}
+            initialItems={prefillSupplyItems}
             existingTransaction={editingTransaction || undefined}
             onClose={() => {
               setActiveModal(null);
               setEditingTransaction(null);
+              setPrefillSupplyItems(undefined);
             }}
             onSubmit={handleCreateTransaction}
             onUpdate={handleUpdateTransaction}
@@ -943,12 +1098,26 @@ export default function App() {
               profile={profile}
               lang={lang}
               transactions={transactions}
+              expenses={expenses}
               closingSessions={closingSessions}
               onSaveSession={(session) => {
                 store.saveDailyClosingSession(session);
                 refreshStoreData();
               }}
               onClose={() => setActiveModal(null)}
+            />
+          </Suspense>
+        )}
+
+        {/* Modal: CSV / Excel Import & Export */}
+        {activeModal === 'csv-portability' && (
+          <Suspense fallback={<ModalLoadingSpinner lang={lang} />}>
+            <CsvImportExportModal
+              key="modal-csv-portability"
+              profile={profile}
+              lang={lang}
+              onClose={() => setActiveModal(null)}
+              onRefreshData={refreshStoreData}
             />
           </Suspense>
         )}

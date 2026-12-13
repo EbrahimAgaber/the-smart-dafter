@@ -1,5 +1,17 @@
-import { BusinessProfile, Party, Product, Transaction, DailyClosingSession, DebtAgingBucket } from '../types';
+import {
+  BusinessProfile,
+  DailyClosingSession,
+  DebtAgingBucket,
+  Expense,
+  LineItem,
+  Party,
+  Product,
+  StockMovement,
+  StockMovementType,
+  Transaction,
+} from '../types';
 import { idbStorage } from './indexedDbStorage';
+import { calculateProfitAndLoss, getProductStockStatus, isProductLowOrOut } from '../utils/erpAnalytics';
 
 const STORAGE_KEYS = {
   PARTIES: 'daftar_smart_parties_v1',
@@ -8,6 +20,8 @@ const STORAGE_KEYS = {
   BUSINESS_PROFILE: 'daftar_smart_profile_v1',
   LANGUAGE: 'daftar_smart_lang_v1',
   DAILY_CLOSINGS: 'daftar_smart_daily_closings_v1',
+  EXPENSES: 'daftar_smart_expenses_v1',
+  STOCK_MOVEMENTS: 'daftar_smart_stock_movements_v1',
 };
 
 export const defaultBusinessProfile: BusinessProfile = {
@@ -146,6 +160,8 @@ export class SQLiteLedgerStore {
   private products: Product[] = [];
   private transactions: Transaction[] = [];
   private dailyClosings: DailyClosingSession[] = [];
+  private expenses: Expense[] = [];
+  private stockMovements: StockMovement[] = [];
   private profile: BusinessProfile = defaultBusinessProfile;
   private subscribers: (() => void)[] = [];
   private onDataChangeCallback?: () => void;
@@ -222,6 +238,22 @@ export class SQLiteLedgerStore {
               console.warn('Error parsing daily closings:', e);
             }
           }
+          const storedExpenses = localStorage.getItem(STORAGE_KEYS.EXPENSES);
+          if (storedExpenses) {
+            try {
+              this.expenses = JSON.parse(storedExpenses);
+            } catch (e) {
+              console.warn('Error parsing expenses:', e);
+            }
+          }
+          const storedMovements = localStorage.getItem(STORAGE_KEYS.STOCK_MOVEMENTS);
+          if (storedMovements) {
+            try {
+              this.stockMovements = JSON.parse(storedMovements);
+            } catch (e) {
+              console.warn('Error parsing stock movements:', e);
+            }
+          }
           loadedFromLocalStorage = true;
           this.localStorageOperational = true;
         } else {
@@ -243,12 +275,20 @@ export class SQLiteLedgerStore {
 
     // Attempt hydration or automated recovery with IndexedDB in the background
     idbStorage.loadAll().then((idbData) => {
-      if (idbData && (idbData.parties.length > 0 || idbData.transactions.length > 0)) {
-        if (!loadedFromLocalStorage || this.transactions.length === 0) {
+      if (
+        idbData &&
+        (idbData.parties.length > 0 ||
+          idbData.transactions.length > 0 ||
+          (idbData.expenses && idbData.expenses.length > 0))
+      ) {
+        if (!loadedFromLocalStorage || (this.transactions.length === 0 && this.expenses.length === 0)) {
           // Rescue data from IndexedDB
           this.parties = idbData.parties;
           this.products = idbData.products;
           this.transactions = idbData.transactions;
+          if (Array.isArray(idbData.expenses)) this.expenses = idbData.expenses;
+          if (Array.isArray(idbData.stockMovements)) this.stockMovements = idbData.stockMovements;
+          if (Array.isArray(idbData.dailyClosings)) this.dailyClosings = idbData.dailyClosings;
           if (idbData.profile) this.profile = idbData.profile;
           this.reconcileAllBalances();
           this.saveToStorage(false);
@@ -262,6 +302,9 @@ export class SQLiteLedgerStore {
           parties: this.parties,
           products: this.products,
           transactions: this.transactions,
+          expenses: this.expenses,
+          stockMovements: this.stockMovements,
+          dailyClosings: this.dailyClosings,
           profile: this.profile,
         }).then(() => {
           this.indexedDbOperational = true;
@@ -287,6 +330,8 @@ export class SQLiteLedgerStore {
         localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(this.transactions));
         localStorage.setItem(STORAGE_KEYS.BUSINESS_PROFILE, JSON.stringify(this.profile));
         localStorage.setItem(STORAGE_KEYS.DAILY_CLOSINGS, JSON.stringify(this.dailyClosings));
+        localStorage.setItem(STORAGE_KEYS.EXPENSES, JSON.stringify(this.expenses));
+        localStorage.setItem(STORAGE_KEYS.STOCK_MOVEMENTS, JSON.stringify(this.stockMovements));
         this.localStorageOperational = true;
         lsSuccess = true;
         if (this.lastErrorCode === 'QUOTA_EXCEEDED' || this.lastErrorCode === 'WRITE_FAILED') {
@@ -318,6 +363,9 @@ export class SQLiteLedgerStore {
         parties: this.parties,
         products: this.products,
         transactions: this.transactions,
+        expenses: this.expenses,
+        stockMovements: this.stockMovements,
+        dailyClosings: this.dailyClosings,
         profile: this.profile,
       }).then((success) => {
         if (success) {
@@ -540,6 +588,9 @@ export class SQLiteLedgerStore {
       parties: this.parties,
       products: this.products,
       transactions: this.transactions,
+      expenses: this.expenses,
+      stockMovements: this.stockMovements,
+      dailyClosings: this.dailyClosings,
       profile: this.profile,
     });
     if (success) {
@@ -555,6 +606,9 @@ export class SQLiteLedgerStore {
     this.parties = [...initialParties];
     this.products = [...initialProducts];
     this.transactions = [...initialTransactions];
+    this.expenses = [];
+    this.stockMovements = [];
+    this.dailyClosings = [];
     this.profile = { ...defaultBusinessProfile };
     this.reconcileAllBalances();
     this.saveToStorage();
@@ -564,6 +618,9 @@ export class SQLiteLedgerStore {
     this.parties = [];
     this.products = [];
     this.transactions = [];
+    this.expenses = [];
+    this.stockMovements = [];
+    this.dailyClosings = [];
     if (newProfile) {
       this.profile = {
         ...defaultBusinessProfile,
@@ -720,6 +777,8 @@ export class SQLiteLedgerStore {
         ? 'PARTIAL'
         : 'CREDIT');
 
+    const enrichedItems = this.attachItemCostSnapshots(txData.items || []);
+
     const newTx: Transaction = {
       id: `tx-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
       partyId: txData.partyId,
@@ -727,7 +786,7 @@ export class SQLiteLedgerStore {
       settlementMode: derivedSettlement,
       walkInName: txData.walkInName,
       date: txData.date || new Date().toISOString(),
-      items: txData.items || [],
+      items: enrichedItems,
       subtotalBeforeTax: txData.subtotalBeforeTax,
       discountAmount: txData.discountAmount,
       taxRate: txData.taxRate,
@@ -748,15 +807,31 @@ export class SQLiteLedgerStore {
 
     this.transactions.push(newTx);
 
-    // Automatically sync product inventory stock quantities
+    // Automatically sync product inventory stock quantities & record audit movements
     if (newTx.type === 'SALE_CASH' || newTx.type === 'SALE_CREDIT') {
-      this.applyInventoryDelta(newTx.items, -1);
-    } else if (
-      newTx.type === 'SUPPLY_CASH' ||
-      newTx.type === 'SUPPLY_CREDIT' ||
-      newTx.type === 'RETURN_SALE'
-    ) {
-      this.applyInventoryDelta(newTx.items, 1);
+      this.applyInventoryDelta(newTx.items, -1, {
+        movementType: 'SALE',
+        referenceId: newTx.id,
+        referenceNumber: newTx.receiptNumber,
+        reason: `فاتورة بيع #${newTx.receiptNumber}`,
+        date: newTx.date,
+      });
+    } else if (newTx.type === 'SUPPLY_CASH' || newTx.type === 'SUPPLY_CREDIT') {
+      this.applyInventoryDelta(newTx.items, 1, {
+        movementType: 'PURCHASE',
+        referenceId: newTx.id,
+        referenceNumber: newTx.receiptNumber,
+        reason: `فاتورة توريد #${newTx.receiptNumber}`,
+        date: newTx.date,
+      });
+    } else if (newTx.type === 'RETURN_SALE') {
+      this.applyInventoryDelta(newTx.items, 1, {
+        movementType: 'RETURN',
+        referenceId: newTx.id,
+        referenceNumber: newTx.receiptNumber,
+        reason: `مرتجع مبيعات #${newTx.receiptNumber}`,
+        date: newTx.date,
+      });
     }
 
     // Incrementally update balance instead of full reconciliation for performance
@@ -786,37 +861,94 @@ export class SQLiteLedgerStore {
     return newTx;
   }
 
-  private applyInventoryDelta(items: Transaction['items'] | undefined, direction: -1 | 1): void {
+  private findProductForItem(item: { productId?: string; name?: string }): Product | undefined {
+    let product: Product | undefined;
+    if (item.productId) {
+      product = this.products.find((p) => p.id === item.productId && !p.isDeleted);
+    }
+    if (!product && item.name) {
+      const normalized = item.name.trim().toLowerCase();
+      product = this.products.find(
+        (p) => !p.isDeleted && p.name.trim().toLowerCase() === normalized
+      );
+    }
+    return product;
+  }
+
+  private attachItemCostSnapshots(items: LineItem[]): LineItem[] {
+    return items.map((item) => {
+      if (typeof item.unitCost === 'number' && Number.isFinite(item.unitCost)) {
+        return item;
+      }
+      const matched = this.findProductForItem(item);
+      if (matched && Number.isFinite(matched.defaultCostPrice)) {
+        return {
+          ...item,
+          productId: item.productId || matched.id,
+          unitCost: Math.max(0, matched.defaultCostPrice),
+        };
+      }
+      return item;
+    });
+  }
+
+  private recordStockMovement(movement: Omit<StockMovement, 'id'>): StockMovement {
+    const entry: StockMovement = {
+      ...movement,
+      id: `sm-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+    };
+    this.stockMovements.unshift(entry);
+    // Keep last 1500 movements to prevent localStorage bloat on long-lived shops
+    if (this.stockMovements.length > 1500) {
+      this.stockMovements = this.stockMovements.slice(0, 1500);
+    }
+    return entry;
+  }
+
+  private applyInventoryDelta(
+    items: Transaction['items'] | undefined,
+    direction: -1 | 1,
+    meta?: {
+      movementType: StockMovementType;
+      referenceId?: string;
+      referenceNumber?: string;
+      reason: string;
+      date?: string;
+    }
+  ): void {
     if (!items || items.length === 0) return;
     for (const item of items) {
       const qty = Number(item.quantity);
       if (!Number.isFinite(qty) || qty <= 0) continue;
 
-      let product: Product | undefined;
-      if (item.productId) {
-        product = this.products.find((p) => p.id === item.productId && !p.isDeleted);
-      }
-      if (!product && item.name) {
-        const normalized = item.name.trim().toLowerCase();
-        product = this.products.find(
-          (p) => !p.isDeleted && p.name.trim().toLowerCase() === normalized
-        );
-      }
+      const product = this.findProductForItem(item);
       if (!product) continue;
 
-      if (direction === -1) {
-        if (typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)) {
-          product.stockQuantity = Math.max(
-            0,
-            Math.round((product.stockQuantity - qty) * 1000) / 1000
-          );
-        }
-      } else {
-        const current =
-          typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)
-            ? product.stockQuantity
-            : 0;
-        product.stockQuantity = Math.max(0, Math.round((current + qty) * 1000) / 1000);
+      const current =
+        typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)
+          ? product.stockQuantity
+          : 0;
+      const next =
+        direction === -1
+          ? Math.max(0, Math.round((current - qty) * 1000) / 1000)
+          : Math.max(0, Math.round((current + qty) * 1000) / 1000);
+      const actualDelta = Math.round((next - current) * 1000) / 1000;
+
+      product.stockQuantity = next;
+
+      if (meta && actualDelta !== 0) {
+        this.recordStockMovement({
+          productId: product.id,
+          productName: product.name,
+          date: meta.date || new Date().toISOString(),
+          type: meta.movementType,
+          quantityDelta: actualDelta,
+          previousStock: current,
+          newStock: next,
+          referenceId: meta.referenceId,
+          referenceNumber: meta.referenceNumber,
+          reason: meta.reason,
+        });
       }
     }
   }
@@ -836,13 +968,23 @@ export class SQLiteLedgerStore {
 
     if (!wasVoided) {
       if (existing.type === 'SALE_CASH' || existing.type === 'SALE_CREDIT') {
-        this.applyInventoryDelta(existing.items, 1);
+        this.applyInventoryDelta(existing.items, 1, {
+          movementType: 'VOID_REVERSAL',
+          referenceId: existing.id,
+          referenceNumber: existing.receiptNumber,
+          reason: `عكس إلغاء فاتورة #${existing.receiptNumber}`,
+        });
       } else if (
         existing.type === 'SUPPLY_CASH' ||
         existing.type === 'SUPPLY_CREDIT' ||
         existing.type === 'RETURN_SALE'
       ) {
-        this.applyInventoryDelta(existing.items, -1);
+        this.applyInventoryDelta(existing.items, -1, {
+          movementType: 'VOID_REVERSAL',
+          referenceId: existing.id,
+          referenceNumber: existing.receiptNumber,
+          reason: `عكس إلغاء سند #${existing.receiptNumber}`,
+        });
       }
     }
 
@@ -911,9 +1053,14 @@ export class SQLiteLedgerStore {
       throw new Error(check.reason || 'Cannot modify this invoice (5-day window expired or voided)');
     }
 
+    const nextItems = updatedData.items
+      ? this.attachItemCostSnapshots(updatedData.items)
+      : existing.items;
+
     const updatedTx: Transaction = {
       ...existing,
       ...updatedData,
+      items: nextItems,
       id: existing.id,
       receiptNumber: existing.receiptNumber, // Retain official invoice sequence number
       partyId: updatedData.partyId || existing.partyId,
@@ -922,6 +1069,39 @@ export class SQLiteLedgerStore {
       updatedAt: new Date().toISOString(),
       isModified: true,
     };
+
+    // Reconcile inventory delta cleanly when items or transaction type changed
+    if (!existing.isVoided && updatedData.items) {
+      const oldDir: -1 | 1 | 0 =
+        existing.type === 'SALE_CASH' || existing.type === 'SALE_CREDIT'
+          ? -1
+          : existing.type === 'SUPPLY_CASH' || existing.type === 'SUPPLY_CREDIT' || existing.type === 'RETURN_SALE'
+          ? 1
+          : 0;
+      const newDir: -1 | 1 | 0 =
+        updatedTx.type === 'SALE_CASH' || updatedTx.type === 'SALE_CREDIT'
+          ? -1
+          : updatedTx.type === 'SUPPLY_CASH' || updatedTx.type === 'SUPPLY_CREDIT' || updatedTx.type === 'RETURN_SALE'
+          ? 1
+          : 0;
+
+      if (oldDir !== 0) {
+        this.applyInventoryDelta(existing.items, (oldDir * -1) as -1 | 1, {
+          movementType: 'INVOICE_EDIT',
+          referenceId: existing.id,
+          referenceNumber: existing.receiptNumber,
+          reason: `تعديل فاتورة #${existing.receiptNumber} (عكس السابق)`,
+        });
+      }
+      if (newDir !== 0) {
+        this.applyInventoryDelta(updatedTx.items, newDir as -1 | 1, {
+          movementType: 'INVOICE_EDIT',
+          referenceId: updatedTx.id,
+          referenceNumber: updatedTx.receiptNumber,
+          reason: `تعديل فاتورة #${updatedTx.receiptNumber} (تحديث الكميات)`,
+        });
+      }
+    }
 
     this.transactions[idx] = updatedTx;
 
@@ -989,20 +1169,96 @@ export class SQLiteLedgerStore {
     const idx = this.transactions.findIndex((t) => t.id === id);
     if (idx === -1) return false;
     const tx = this.transactions[idx];
+
+    if (!tx.isVoided) {
+      if (tx.type === 'SALE_CASH' || tx.type === 'SALE_CREDIT') {
+        this.applyInventoryDelta(tx.items, 1, {
+          movementType: 'VOID_REVERSAL',
+          referenceId: tx.id,
+          referenceNumber: tx.receiptNumber,
+          reason: `حذف فاتورة #${tx.receiptNumber}`,
+        });
+      } else if (tx.type === 'SUPPLY_CASH' || tx.type === 'SUPPLY_CREDIT' || tx.type === 'RETURN_SALE') {
+        this.applyInventoryDelta(tx.items, -1, {
+          movementType: 'VOID_REVERSAL',
+          referenceId: tx.id,
+          referenceNumber: tx.receiptNumber,
+          reason: `حذف سند #${tx.receiptNumber}`,
+        });
+      }
+    }
+
     this.transactions.splice(idx, 1);
-    
+
     const party = this.parties.find(p => p.id === tx.partyId);
     if (party) {
       party.currentBalance = calculatePartyBalance(party, this.getTransactionsByParty(party.id));
     }
-    
+
     this.saveToStorage();
     return true;
   }
 
-  // --- Products ---
+  // --- Products & Inventory Movements ---
   public getProducts(): Product[] {
     return [...this.products].filter(p => !p.isDeleted);
+  }
+
+  public getLowStockProducts(): Product[] {
+    return this.getProducts()
+      .filter((p) => isProductLowOrOut(p))
+      .sort((a, b) => (Number(a.stockQuantity) || 0) - (Number(b.stockQuantity) || 0));
+  }
+
+  public getStockMovements(productId?: string): StockMovement[] {
+    const list = productId
+      ? this.stockMovements.filter((m) => m.productId === productId)
+      : this.stockMovements;
+    return [...list].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }
+
+  public adjustProductStock(
+    productId: string,
+    mode: 'IN' | 'OUT' | 'SET',
+    quantity: number,
+    reason: string
+  ): StockMovement | undefined {
+    const idx = this.products.findIndex((p) => p.id === productId && !p.isDeleted);
+    if (idx === -1) return undefined;
+    const product = this.products[idx];
+    const cleanQty = Number.isFinite(quantity) ? Math.max(0, quantity) : 0;
+    const prev = Number(product.stockQuantity) || 0;
+
+    let next = prev;
+    let movementType: StockMovementType = 'STOCKTAKE';
+    if (mode === 'IN') {
+      next = Math.round((prev + cleanQty) * 1000) / 1000;
+      movementType = 'ADJUSTMENT_IN';
+    } else if (mode === 'OUT') {
+      next = Math.max(0, Math.round((prev - cleanQty) * 1000) / 1000);
+      movementType = 'ADJUSTMENT_OUT';
+    } else {
+      next = Math.max(0, Math.round(cleanQty * 1000) / 1000);
+      movementType = 'STOCKTAKE';
+    }
+
+    const delta = Math.round((next - prev) * 1000) / 1000;
+    product.stockQuantity = next;
+
+    const movement = this.recordStockMovement({
+      productId: product.id,
+      productName: product.name,
+      date: new Date().toISOString(),
+      type: movementType,
+      quantityDelta: delta,
+      previousStock: prev,
+      newStock: next,
+      reason: reason.trim() || (mode === 'IN' ? 'إضافة يدوية' : mode === 'OUT' ? 'صرف / تالف' : 'جرد فعلي'),
+    });
+
+    this.saveToStorage();
+    this.notifySubscribers();
+    return movement;
   }
 
   public addProduct(product: Omit<Product, 'id'>): Product {
@@ -1010,12 +1266,30 @@ export class SQLiteLedgerStore {
       typeof product.stockQuantity === 'number' && Number.isFinite(product.stockQuantity)
         ? Math.max(0, Math.round(product.stockQuantity * 1000) / 1000)
         : 0;
+    const normalizedMinStock =
+      typeof product.minStockLevel === 'number' && Number.isFinite(product.minStockLevel)
+        ? Math.max(0, Math.round(product.minStockLevel * 1000) / 1000)
+        : 5;
     const newProduct: Product = {
       ...product,
+      category: product.category?.trim() || undefined,
       stockQuantity: normalizedStock,
+      minStockLevel: normalizedMinStock,
       id: `prod-${Date.now()}-${Math.random().toString(36).substring(2, 5)}`,
     };
     this.products.push(newProduct);
+    if (normalizedStock > 0) {
+      this.recordStockMovement({
+        productId: newProduct.id,
+        productName: newProduct.name,
+        date: new Date().toISOString(),
+        type: 'INITIAL',
+        quantityDelta: normalizedStock,
+        previousStock: 0,
+        newStock: normalizedStock,
+        reason: 'رصيد افتتاحي للصنف',
+      });
+    }
     this.saveToStorage();
     return newProduct;
   }
@@ -1023,6 +1297,8 @@ export class SQLiteLedgerStore {
   public updateProduct(id: string, updates: Partial<Omit<Product, 'id'>>): Product | undefined {
     const idx = this.products.findIndex((p) => p.id === id);
     if (idx === -1) return undefined;
+    const existing = this.products[idx];
+    const prevStock = Number(existing.stockQuantity) || 0;
     const cleanUpdates = { ...updates };
     if (cleanUpdates.stockQuantity !== undefined) {
       cleanUpdates.stockQuantity =
@@ -1030,7 +1306,29 @@ export class SQLiteLedgerStore {
           ? Math.max(0, Math.round(cleanUpdates.stockQuantity * 1000) / 1000)
           : 0;
     }
-    this.products[idx] = { ...this.products[idx], ...cleanUpdates };
+    if (cleanUpdates.minStockLevel !== undefined) {
+      cleanUpdates.minStockLevel =
+        typeof cleanUpdates.minStockLevel === 'number' && Number.isFinite(cleanUpdates.minStockLevel)
+          ? Math.max(0, Math.round(cleanUpdates.minStockLevel * 1000) / 1000)
+          : 5;
+    }
+    this.products[idx] = { ...existing, ...cleanUpdates };
+
+    // Log direct stock edits automatically so the audit trail stays accurate
+    if (cleanUpdates.stockQuantity !== undefined && cleanUpdates.stockQuantity !== prevStock) {
+      const delta = Math.round((cleanUpdates.stockQuantity - prevStock) * 1000) / 1000;
+      this.recordStockMovement({
+        productId: existing.id,
+        productName: this.products[idx].name,
+        date: new Date().toISOString(),
+        type: delta > 0 ? 'ADJUSTMENT_IN' : 'ADJUSTMENT_OUT',
+        quantityDelta: delta,
+        previousStock: prevStock,
+        newStock: cleanUpdates.stockQuantity,
+        reason: 'تعديل رصيد الصنف',
+      });
+    }
+
     this.saveToStorage();
     return this.products[idx];
   }
@@ -1041,6 +1339,76 @@ export class SQLiteLedgerStore {
     this.products[idx].isDeleted = true;
     this.saveToStorage();
     return true;
+  }
+
+  // --- Operating Expenses (المصاريف التشغيلية) ---
+  public getExpenses(): Expense[] {
+    return [...this.expenses]
+      .filter((e) => !e.isDeleted)
+      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+  }
+
+  public addExpense(data: Omit<Expense, 'id' | 'createdAt'>): Expense {
+    const safeAmount = Math.max(0, Math.round((Number(data.amount) || 0) * 100) / 100);
+    const expense: Expense = {
+      ...data,
+      id: `exp-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+      title: data.title.trim(),
+      amount: safeAmount,
+      date: data.date || new Date().toISOString(),
+      paymentMethod: data.paymentMethod || 'CASH',
+      vendorName: data.vendorName?.trim() || undefined,
+      notes: data.notes?.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    this.expenses.unshift(expense);
+    this.saveToStorage();
+    this.notifySubscribers();
+    return expense;
+  }
+
+  public updateExpense(
+    id: string,
+    updates: Partial<Omit<Expense, 'id' | 'createdAt'>>
+  ): Expense | undefined {
+    const idx = this.expenses.findIndex((e) => e.id === id);
+    if (idx === -1) return undefined;
+    const cleanUpdates = { ...updates };
+    if (cleanUpdates.amount !== undefined) {
+      cleanUpdates.amount = Math.max(0, Math.round((Number(cleanUpdates.amount) || 0) * 100) / 100);
+    }
+    if (cleanUpdates.title !== undefined) {
+      cleanUpdates.title = cleanUpdates.title.trim();
+    }
+    this.expenses[idx] = { ...this.expenses[idx], ...cleanUpdates };
+    this.saveToStorage();
+    this.notifySubscribers();
+    return this.expenses[idx];
+  }
+
+  public deleteExpense(id: string): boolean {
+    const idx = this.expenses.findIndex((e) => e.id === id);
+    if (idx === -1) return false;
+    this.expenses[idx].isDeleted = true;
+    this.saveToStorage();
+    this.notifySubscribers();
+    return true;
+  }
+
+  public exportExpensesCSV(): string {
+    const BOM = '\uFEFF';
+    const headers = ['المعرف', 'التاريخ', 'الفئة', 'البيان', 'المبلغ', 'طريقة الدفع', 'المستفيد', 'ملاحظات'];
+    const rows = this.getExpenses().map((e) => [
+      `"${e.id}"`,
+      `"${e.date.split('T')[0]}"`,
+      `"${e.category}"`,
+      `"${(e.title || '').replace(/"/g, '""')}"`,
+      e.amount.toFixed(2),
+      `"${e.paymentMethod}"`,
+      `"${(e.vendorName || '').replace(/"/g, '""')}"`,
+      `"${(e.notes || '').replace(/"/g, '""')}"`,
+    ]);
+    return BOM + [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
   }
 
   // --- Profile ---
@@ -1092,6 +1460,42 @@ export class SQLiteLedgerStore {
 
     const cashCollectedToday = receiptsToday + cashSalesToday;
 
+    // Today & Month P&L + Expenses + Inventory Alerts
+    const activeExpenses = this.getExpenses();
+    const todaysExpensesList = activeExpenses.filter((e) => e.date.startsWith(today));
+    const expensesToday = todaysExpensesList.reduce((sum, e) => sum + Math.max(0, e.amount), 0);
+    const cashExpensesToday = todaysExpensesList
+      .filter((e) => e.paymentMethod === 'CASH')
+      .reduce((sum, e) => sum + Math.max(0, e.amount), 0);
+
+    const todayPnl = calculateProfitAndLoss(
+      this.transactions,
+      activeExpenses,
+      this.products,
+      today,
+      today
+    );
+
+    const nowDate = new Date();
+    const monthStart = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-01`;
+    const monthPnl = calculateProfitAndLoss(
+      this.transactions,
+      activeExpenses,
+      this.products,
+      monthStart,
+      today
+    );
+
+    const activeProducts = this.getProducts();
+    let lowStockCount = 0;
+    let outOfStockCount = 0;
+    for (const prod of activeProducts) {
+      if (!isProductLowOrOut(prod)) continue;
+      const st = getProductStockStatus(prod);
+      if (st === 'OUT') outOfStockCount += 1;
+      else if (st === 'LOW') lowStockCount += 1;
+    }
+
     return {
       totalOwedToMe: Math.round(totalOwedToMe * 100) / 100,
       totalIOwe: Math.round(totalIOwe * 100) / 100,
@@ -1102,20 +1506,31 @@ export class SQLiteLedgerStore {
       totalSalesToday: Math.round(totalSalesToday * 100) / 100,
       receiptsToday: Math.round(receiptsToday * 100) / 100,
       cashPurchasesToday: Math.round(cashPurchasesToday * 100) / 100,
+      expensesToday: Math.round(expensesToday * 100) / 100,
+      cashExpensesToday: Math.round(cashExpensesToday * 100) / 100,
+      grossProfitToday: todayPnl.grossProfit,
+      netProfitToday: todayPnl.netProfit,
+      expensesThisMonth: monthPnl.operatingExpenses,
+      netProfitThisMonth: monthPnl.netProfit,
+      lowStockCount: lowStockCount + outOfStockCount,
+      outOfStockCount,
     };
   }
 
-  // --- SQLite Export / Backup ---
+  // --- SQLite Export / Backup (v2.0 full ERP, backward compatible with v1.0) ---
   public exportDataJSON(): string {
     return JSON.stringify(
       {
-        version: '1.0',
-        engine: 'SQLite-Relational-Virtual',
+        version: '2.0',
+        engine: 'SQLite-Relational-Virtual-ERP',
         exportedAt: new Date().toISOString(),
         profile: this.profile,
         parties: this.parties,
         products: this.products,
         transactions: this.transactions,
+        expenses: this.expenses,
+        stockMovements: this.stockMovements,
+        dailyClosings: this.dailyClosings,
       },
       null,
       2
@@ -1146,6 +1561,9 @@ export class SQLiteLedgerStore {
       if (data.transactions && Array.isArray(data.transactions)) {
         this.transactions = data.transactions;
       }
+      this.expenses = Array.isArray(data.expenses) ? data.expenses : [];
+      this.stockMovements = Array.isArray(data.stockMovements) ? data.stockMovements : [];
+      this.dailyClosings = Array.isArray(data.dailyClosings) ? data.dailyClosings : [];
       if (data.profile && typeof data.profile === 'object') {
         this.profile = { ...defaultBusinessProfile, ...data.profile };
       }
@@ -1286,7 +1704,7 @@ export class SQLiteLedgerStore {
 
   public exportProductsCSV(): string {
     const BOM = '\uFEFF';
-    const headers = ['المعرف', 'اسم الصنف', 'الوحدة', 'سعر البيع الافتراضي', 'سعر التكلفة الافتراضي', 'الباركود'];
+    const headers = ['المعرف', 'اسم الصنف', 'الوحدة', 'سعر البيع الافتراضي', 'سعر التكلفة الافتراضي', 'الباركود', 'الكمية', 'حد_الطلب', 'الفئة'];
     const rows = this.products
       .filter((p) => !p.isDeleted)
       .map((p) => [
@@ -1296,6 +1714,9 @@ export class SQLiteLedgerStore {
         p.defaultSalePrice.toFixed(2),
         p.defaultCostPrice.toFixed(2),
         `"${(p.barcode || '').replace(/"/g, '""')}"`,
+        String(p.stockQuantity ?? 0),
+        String(p.minStockLevel ?? 5),
+        `"${(p.category || '').replace(/"/g, '""')}"`,
       ]);
 
     return BOM + [headers.join(','), ...rows.map((r) => r.join(','))].join('\r\n');
@@ -1400,6 +1821,9 @@ export class SQLiteLedgerStore {
         const salePrice = parseFloat(parts[3] || '0') || 0;
         const costPrice = parseFloat(parts[4] || '0') || 0;
         const barcode = parts[5] || '';
+        const stockQty = parts[6] !== undefined && parts[6] !== '' ? parseFloat(parts[6]) || 0 : 0;
+        const minStock = parts[7] !== undefined && parts[7] !== '' ? parseFloat(parts[7]) || 5 : 5;
+        const category = parts[8] || '';
 
         this.addProduct({
           name,
@@ -1407,6 +1831,9 @@ export class SQLiteLedgerStore {
           defaultSalePrice: salePrice,
           defaultCostPrice: costPrice,
           barcode,
+          stockQuantity: stockQty,
+          minStockLevel: minStock,
+          category: category || undefined,
         });
         count++;
       }
